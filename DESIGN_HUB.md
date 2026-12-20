@@ -1,7 +1,7 @@
-# Calcum Hub API, Database, Git CI, and Forensics Design (v0.2)
+# Calcum Hub API, Database, Git CI, and Forensics Design (v0.3)
 
 This document defines the Milestone 3 hub, PostgreSQL schema, CAS store, asynchronous Git Science CI, and public forensics model.
-It aligns strictly with [SPEC.md](SPEC.md) (v0.3) and [DESIGN_WORKERS.md](DESIGN_WORKERS.md) (v0.2).
+It aligns strictly with [SPEC.md](SPEC.md) (v0.4) and [DESIGN_WORKERS.md](DESIGN_WORKERS.md) (v0.3).
 
 ## 1. Speedrun-Grade Forensics and Fair Paper Audits
 
@@ -32,29 +32,30 @@ CREATE TABLE operators (
 );
 
 CREATE TABLE workers (
-    worker_id         TEXT PRIMARY KEY,              -- derived strictly: 'ed25519:' || public_key_hex
+    worker_id         TEXT PRIMARY KEY CHECK (worker_id ~ '^wk_[0-9a-f]{32}$'),
     operator_id       UUID NOT NULL REFERENCES operators(operator_id),
     profile           TEXT NOT NULL CHECK (profile IN ('linux_oci', 'colab_ephemeral', 'chaos_unikernel')),
-    public_key_hex    TEXT UNIQUE NOT NULL CHECK (length(public_key_hex) = 64),
+    key_alg           TEXT NOT NULL CHECK (key_alg IN ('hybrid_ed25519_mldsa65', 'ed25519')),
+    public_key_bytes  BYTEA NOT NULL,
+    public_key_sha256 TEXT UNIQUE NOT NULL CHECK (public_key_sha256 ~ '^sha256:[0-9a-f]{64}$'),
     status            TEXT NOT NULL CHECK (status IN ('active', 'quarantined', 'revoked')),
     last_seen_at      TIMESTAMPTZ,
-    CHECK (worker_id = 'ed25519:' || public_key_hex),
-    UNIQUE (worker_id, profile)
+    CHECK (worker_id = 'wk_' || substring(public_key_sha256 from 8 for 32)),
+    UNIQUE (worker_id, profile, operator_id)
 );
 
 CREATE TABLE upf_registries (
     registry_version  TEXT PRIMARY KEY,
-    registry_sha256   TEXT UNIQUE NOT NULL CHECK (length(registry_sha256) = 71),
+    registry_sha256   TEXT UNIQUE NOT NULL CHECK (registry_sha256 ~ '^sha256:[0-9a-f]{64}$'),
     canonical_jcs     BYTEA NOT NULL,
     hub_signature     TEXT NOT NULL,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE protocols (
-    protocol_id       TEXT PRIMARY KEY CHECK (length(protocol_id) = 71),
+    protocol_id       TEXT PRIMARY KEY CHECK (protocol_id ~ '^sha256:[0-9a-f]{64}$'),
     engine            TEXT NOT NULL,
-    runtime_class     TEXT NOT NULL,
-    runtime_digest    TEXT NOT NULL,
+    engine_version    TEXT NOT NULL,
     upf_registry_ver  TEXT REFERENCES upf_registries(registry_version),
     canonical_jcs     BYTEA NOT NULL,
     search_json       JSONB NOT NULL,
@@ -79,14 +80,14 @@ CREATE TABLE assignment_attempts (
     workunit_id       TEXT NOT NULL REFERENCES workunits(workunit_id),
     worker_id         TEXT NOT NULL,
     worker_profile    TEXT NOT NULL,
-    operator_id       UUID NOT NULL REFERENCES operators(operator_id),
-    claim_revision_id TEXT,
+    operator_id       UUID NOT NULL,
+    claim_revision_id TEXT REFERENCES claim_revisions(claim_revision_id),
     lease_expires_at  TIMESTAMPTZ NOT NULL,
     hard_deadline_at  TIMESTAMPTZ NOT NULL,
     hub_signature     TEXT NOT NULL,
     state             TEXT NOT NULL CHECK (state IN ('leased', 'submitted', 'expired', 'failed_upload', 'adjudicated')),
-    FOREIGN KEY (worker_id, worker_profile) REFERENCES workers(worker_id, profile),
-    UNIQUE (assignment_id, workunit_id, worker_id, worker_profile)
+    FOREIGN KEY (worker_id, worker_profile, operator_id) REFERENCES workers(worker_id, profile, operator_id),
+    UNIQUE (assignment_id, workunit_id, worker_id, worker_profile, operator_id)
 );
 
 CREATE TABLE evidence_bundles (
@@ -95,16 +96,19 @@ CREATE TABLE evidence_bundles (
     workunit_id       TEXT NOT NULL,
     worker_id         TEXT NOT NULL,
     worker_profile    TEXT NOT NULL,
-    operator_id       UUID NOT NULL REFERENCES operators(operator_id),
+    operator_id       UUID NOT NULL,
+    runtime_class     TEXT NOT NULL,
+    runtime_digest    TEXT NOT NULL,
     status            TEXT NOT NULL,
-    evidence_sha256   TEXT UNIQUE NOT NULL CHECK (length(evidence_sha256) = 71),
+    evidence_sha256   TEXT UNIQUE NOT NULL CHECK (evidence_sha256 ~ '^sha256:[0-9a-f]{64}$'),
     canonical_jcs     BYTEA NOT NULL,
     observables_json  JSONB,
     worker_sig        TEXT NOT NULL,
     counted_vote      BOOLEAN NOT NULL DEFAULT false,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
-    FOREIGN KEY (assignment_id, workunit_id, worker_id, worker_profile)
-        REFERENCES assignment_attempts(assignment_id, workunit_id, worker_id, worker_profile)
+    FOREIGN KEY (assignment_id, workunit_id, worker_id, worker_profile, operator_id)
+        REFERENCES assignment_attempts(assignment_id, workunit_id, worker_id, worker_profile, operator_id),
+    UNIQUE (evidence_id, evidence_sha256)
 );
 
 -- One counted vote per operator per workunit (allows retries of failed attempts)
@@ -113,7 +117,7 @@ CREATE UNIQUE INDEX uq_counted_vote_per_operator
     WHERE counted_vote = true;
 
 CREATE TABLE artifacts (
-    sha256            TEXT PRIMARY KEY CHECK (length(sha256) = 71),
+    sha256            TEXT PRIMARY KEY CHECK (sha256 ~ '^sha256:[0-9a-f]{64}$'),
     media_type        TEXT NOT NULL,
     size_bytes        BIGINT NOT NULL CHECK (size_bytes >= 0 AND size_bytes <= 16777216),
     cas_key           TEXT UNIQUE NOT NULL,
@@ -122,10 +126,13 @@ CREATE TABLE artifacts (
 );
 
 CREATE TABLE evidence_artifacts (
-    evidence_id       UUID NOT NULL REFERENCES evidence_bundles(evidence_id),
+    evidence_id       UUID NOT NULL,
+    evidence_sha256   TEXT NOT NULL,
     role              TEXT NOT NULL CHECK (role IN ('manifest', 'qe_input', 'qe_xml', 'qe_stdout', 'evidence_json')),
     artifact_sha256   TEXT NOT NULL REFERENCES artifacts(sha256),
-    PRIMARY KEY (evidence_id, role)
+    PRIMARY KEY (evidence_id, role),
+    FOREIGN KEY (evidence_id, evidence_sha256) REFERENCES evidence_bundles(evidence_id, evidence_sha256),
+    CHECK (role <> 'evidence_json' OR artifact_sha256 = evidence_sha256)
 );
 
 CREATE TABLE claims (
@@ -150,7 +157,9 @@ CREATE TABLE claim_revisions (
 
 CREATE TABLE trusted_audit_runners (
     runner_id         TEXT PRIMARY KEY,
-    public_key_hex    TEXT UNIQUE NOT NULL CHECK (length(public_key_hex) = 64),
+    key_alg           TEXT NOT NULL CHECK (key_alg IN ('hybrid_ed25519_mldsa65', 'ed25519')),
+    public_key_bytes  BYTEA NOT NULL,
+    public_key_sha256 TEXT UNIQUE NOT NULL CHECK (public_key_sha256 ~ '^sha256:[0-9a-f]{64}$'),
     status            TEXT NOT NULL CHECK (status IN ('active', 'revoked'))
 );
 

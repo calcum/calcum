@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://git.exil.es/calcum/calcum"
+homepage = "https://calcum.org"
+
+[workspace.dependencies]
+serde = { version = "1.0", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
+sha2 = { version = "0.10", default-features = false }
+ed25519-dalek = { version = "2.1", default-features = false, features = ["alloc"] }
+fips204 = { version = "0.4", default-features = false, features = ["ml-dsa-65"] }
+ryu = { version = "1.0", default-features = false }
+hex = { version = "0.4", default-features = false, features = ["alloc"] }
+clap = { version = "4.5", features = ["derive"] }
+rand = "0.8"

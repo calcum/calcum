@@ -1,7 +1,7 @@
-# Calcum Verification Specification (v0.3)
+# Calcum Verification Specification (v0.4)
 
 This specification defines the schemas, unit conversions, drift comparator, assertion DSL, and security boundaries for **Calcum**, our open first-principles verification platform.
-This revision (v0.3) resolves the cross-document findings from the Kimi `k3.1-pro` Round 2 audit (M01 to M30 and N01 to N08).
+This revision (v0.4) resolves all Milestone 1 No-Go blockers (B01 to B07, R3-01, R3-02, R3-07) and Milestone 3 schema defects (R3-03 to R3-06) from the Kimi `k3.1-pro` Round 3 audit.
 
 ## 1. Goals and Core Rules
 
@@ -45,7 +45,7 @@ The `std` edge (`cli` or hub ingestion) converts YAML to strict JSON while rejec
 To compute a top-level self-ID (`protocol_id`, `workunit_id`, or `claim_revision_id`):
 
 1. Validate all structural invariants (including fractional coordinates wrapped into `[0, 1)` before hashing).
-2. Omit only the top-level self-ID field (nested foreign IDs remain intact).
+2. Omit only the top-level self-ID field (nested foreign IDs remain intact). Pre-hash canonical manifests (`workunit.json`) never embed their own `workunit_id`. Callers pass `workunit_id` externally (such as `--workunit-id sha256:...`) so the container checks the computed hash.
 3. Serialize with RFC 8785 JCS (UTF-16 code-unit key sorting, `-0.0` normalized to `0`, ECMAScript IEEE-754 number formatting).
 4. Compute `sha256:<64 lowercase hex>`.
 
@@ -53,12 +53,13 @@ To compute a top-level self-ID (`protocol_id`, `workunit_id`, or `claim_revision
 
 ### Protocol object (`protocol.json`)
 
-`protocol_id` is the JCS SHA-256 hash of `protocol.json`, pinning every setting that changes DFT energies or minima:
+`protocol_id` is the JCS SHA-256 hash of `protocol.json`, pinning every physics and numerical setting that changes DFT energies or minima:
 
-- `engine` (`"qe-pw"`), `runtime_class` (`"oci_x86_64"` or `"colab_conda_qe72"`), `runtime_digest` (immutable OCI digest or locked conda manifest SHA-256)
+- `engine` (`"qe-pw"`), `engine_version` (`"7.2"`), and `allowed_runtime_classes` (for example, `["oci_x86_64"]` in Milestone 1, or `["oci_x86_64", "colab_conda_qe72"]` under Milestone 3 cross-runtime policy). Exact executed `runtime_class` and `runtime_digest` live in `evidence.json` and the signed runtime lockfile, so `linux_oci` and `colab_ephemeral` can execute the exact same `workunit_id` without misrepresenting their binaries.
 - `functional` (`"PBE"`), `ecutwfc_ry`, `ecutrho_ry`, `conv_thr_ry`
 - `occupations`, `smearing`, `degauss_ry`, `energy_definition` (`"qe_etot_smeared_e_minus_ts"` or `"qe_etot_fixed_occ"`)
-- `nspin` (`1` or `2`; noncollinear spin is excluded from Milestone 1 to 3)
+- `nspin` (`1` or `2`, with noncollinear spin excluded from Milestone 1 to 3)
+- `restart_mode` (`"from_scratch"`), `startingwfc` (`"atomic+random"`), `startingpot` (`"atomic"`), `disk_io` (`"low"`), `wf_collect` (`false`)
 - `mixing_mode` (`"plain"` or `"local-TF"`), `mixing_beta`, `diagonalization` (`"david"`), `nosym` (`false`), `noinv` (`false`)
 - `tot_magnetization_mode` (`"unconstrained"` or fixed numeric value), `nbnd_policy` (`"qe_default"` or explicit count)
 - `hubbard_projector` (`"ortho-atomic"`) and `hubbard_terms_by_element`
@@ -66,6 +67,7 @@ To compute a top-level self-ID (`protocol_id`, `workunit_id`, or `claim_revision
 
 Same-composition energy comparisons require identical `protocol_id`, `kgrid`, and `kshift`.
 Controls may declare their own `control_protocol_id` (for example, narrow smearing or fixed occupations for insulating `NiO`).
+Claim validation rejects any manifest where a primary workunit's `protocol_id` differs from `claim.protocol_id` or a control workunit's `protocol_id` differs from its declared `control_protocol_id`.
 
 ### Work-Unit Manifest (`workunit.json`, illustrative `qe-pw` `scf`)
 
@@ -156,18 +158,20 @@ QE 7.2 XML (`data-file-schema.xml`) uses Hartree atomic units, while `pw.out` st
 | `site_magnetization_mu_b` | `pw.out` final atomic-sphere block | `mu_B` | Direct, keyed by `site_id` |
 | Cross-check `pw.out` energy | `pw.out` final `!    total energy` | Rydberg | `1 Ry = 13.605693122994 eV` (must agree with XML within `1e-5 eV`) |
 
-The parser verifies `output/convergence_info/scf_conv/convergence_achieved == true`, verifies `nat` and `cell` match the manifest, and verifies XML and stdout final energies agree before emitting `status: "converged"`.
+The parser reads strictly the final converged SCF output block, verifies `output/convergence_info/scf_conv/convergence_achieved == true`, verifies `nat`, `species` list and order, site count, and 3x3 cell (`<= 1e-6 A`) match `workunit.json`, and checks XML versus `pw.out` consistency within `<= 1e-5 eV` (energy), `<= 1e-4 eV/A` (every force component), and `<= 0.01 kbar` (every stress component) before emitting `status: "converged"`.
+Under `qe_etot_smeared_e_minus_ts`, `e_tot_ev` is QE `<etot>` (`E - TS`) and `smearing_ts_ev` is QE `<demet>` (`-TS`) with no implicit zero-width extrapolation.
 
-### Discriminated status and artifact rules
+### Discriminated status, execution mode, and artifact rules
 
 Allowed `status` values are `converged`, `failed_convergence`, `invalid_physics`, `timeout`, and `engine_error`.
 
-- `converged`: requires full `observables` (`forces_ev_a` length equals `nat`), empty `invalid_reasons`, and all four artifact roles (`manifest`, `qe_input`, `qe_xml`, `qe_stdout`).
-- `failed_convergence`, `invalid_physics`, `timeout`, `engine_error`: `observables` is `null` (or partial diagnostic fields only), `invalid_reasons` is nonempty structured objects `{code, field, threshold, observed}`, and only available artifact roles are required (`manifest` plus any captured `qe_input`/`qe_stdout`).
+- `converged`: requires full `observables` (`forces_ev_a` length equals `nat`), `failure_diagnostics: null`, empty `invalid_reasons`, and all four artifact roles (`manifest`, `qe_input`, `qe_xml`, `qe_stdout`).
+- `failed_convergence`, `invalid_physics`, `timeout`, `engine_error`: `observables: null`, closed `failure_diagnostics` object (`{last_scf_iter, exit_code, stderr_tail_sha256}`), nonempty structured `invalid_reasons` (`{code, field, threshold, observed}`), and available artifact roles (`manifest` plus any captured `qe_input` or `qe_stdout`).
+- `execution_mode`: discriminated as `"local"` (offline `calcum run`: `assignment_id: null`, `claim_revision_id: null`, `expires_at: null`, signed by local hybrid key at `~/.config/calcum/local.key` with UTC `created_at`) or `"hub_assigned"` (requires non-null UUID `assignment_id`, `claim_revision_id`, and `expires_at`).
 - A converged low-moment SCF stays `status: "converged"` (valid negative evidence) and fails the claim's spin-order assertion.
-- Aggregate artifact size per job is capped at `32 MiB` (max `16 MiB` per single artifact). Every signed `evidence.json` is itself stored in CAS with its content hash (`evidence_cas_sha256`).
+- Aggregate artifact size per job is capped at `32 MiB` (max `16 MiB` per single artifact). Every signed `evidence.json` is stored in CAS under its external content hash (`evidence_cas_sha256`, never embedded inside the signed JSON bytes).
 - Workers record parsed UPF header metadata (`element`, `functional`, `z_valence`, `pseudo_type`, `sha256`) inside `evidence.json`.
-- Signing payload: RFC 8785 JCS bytes of `evidence.json` excluding `signature`, binding `assignment_id` (UUID), `workunit_id`, `claim_revision_id`, `worker_id`, `worker_profile`, `runtime_digest`, and `expires_at`.
+- Signing payload and post-quantum hybrid signature: RFC 8785 JCS bytes of `evidence.json` excluding `signature`, signed with **`hybrid_ed25519_mldsa65`** (Ed25519 + NIST FIPS 204 ML-DSA-65, tagged `{sig_alg, ed25519_sig, mldsa65_sig}`), binding `execution_mode`, `workunit_id`, `worker_id` (`wk_<32-hex>` key fingerprint), `worker_profile`, `runtime_class`, `runtime_digest`, `created_at`, and (in `hub_assigned` mode) `assignment_id`, `claim_revision_id`, and `expires_at`.
 
 ## 6. Claim Revisions, Typed Assertion AST, and Lifecycles (`claim.json`)
 
@@ -212,8 +216,16 @@ Controls may specify an explicit `control_protocol_id` separate from the primary
       ]
     },
     {
+      "id": "outer_f2_abs_energy",
+      "ast": ["<", ["abs", ["-", "outer_f2.e_ev_per_atom", -2301.524493]], 0.001]
+    },
+    {
       "id": "anion_pref_inner_fixed_geom",
       "ast": [">", ["-", "inner_f_swap.e_ev_per_fu", "outer_f2.e_ev_per_fu"], 1.5]
+    },
+    {
+      "id": "anion_pref_eq_fixed_geom",
+      "ast": [">", ["-", "eq_f_swap.e_ev_per_fu", "outer_f2.e_ev_per_fu"], 0.5]
     },
     {
       "id": "ctrl_nio_afm2_spin",
@@ -234,21 +246,24 @@ Controls may specify an explicit `control_protocol_id` separate from the primary
     },
     {
       "id": "ctrl_nio_afm2_below_fm",
-      "ast": ["<", ["-", "nio_afm2.e_ev_per_atom", "nio_fm.e_ev_per_atom"], -0.04]
+      "ast": ["<", ["-", "nio_afm2.e_ev_per_atom", "nio_fm.e_ev_per_atom"], 0.0]
     }
   ]
 }
 ```
 
-### Typed AST and conservative quorum evaluation
+### Typed AST, deterministic errors, and external oracle schema
 
 Supported AST operators are strictly typed: `-` (same physical dimension only), `abs`, `<`, `<=`, `>`, `>=`, `and`, `or`.
-Arbitrary `*` and `/` are excluded from v0.3 so intermediate dimensions stay closed and checkable.
+Arbitrary `*` and `/` are excluded from v0.4 so intermediate dimensions stay closed and checkable.
+Any missing, null, or non-finite operand, float overflow, or dimension mismatch returns a deterministic `EvalError` and routes the claim to `needs_diagnosis` (never silent `false`).
 Energy subtraction checks identical stoichiometry and matching `protocol_id`, `kgrid`, and `kshift`.
 
-Every assertion evaluates over the full replicated evidence set using conservative tolerance propagation (`margin = sum(|tol_i|)` over operands).
+Every assertion evaluates over the full replicated evidence set using conservative tolerance propagation (`margin = sum(|tol_i|)` over leaf operands).
 An assertion passes only if every valid quorum member passes by more than `margin`. Borderline results enter `needs_diagnosis`.
-External reference checks use a machine-readable `oracle.json` (`{assertion_id, expected, abs_tol, source_ref}`), never prose strings.
+
+External reference checks use a JCS-hashed `oracle.json` (`oracle_id`, `provenance`, and typed `checks` entries `{id, kind: "numeric_interval" | "boolean_true", expr, min, max, unit, source_ref}`).
+Every `calcum verify` run emits a canonical `evaluation_record.json` listing all evaluated `evidence_id`s, pairwise field deltas, tolerance margins, assertion and oracle results, and final state.
 
 ### Separated compute and review lifecycles
 
@@ -282,6 +297,7 @@ The comparator checks every field simultaneously after schema and artifact verif
 | `engine`, `task`, `status`, `nat`, `formula_units_per_cell`, `scf_converged`, species order | Exact match |
 | `invalid_reasons` | Exact match on set of `(code, field, threshold)` (ignoring host diagnostics) |
 | `e_ev_per_atom` | `<= 1.0e-4 eV/atom` |
+| `e_tot_ev` and `smearing_ts_ev` | `<= 1.0e-4 * nat eV` |
 | `e_ev_per_fu` | `<= 1.0e-4 * nat / n_fu eV/f.u.` |
 | `forces_ev_a` (every atom component) and `max_force_component_ev_a` | `<= 0.01 eV/A` |
 | `stress_kbar` (every 3x3 element) and `pressure_kbar` | `<= 0.5 kbar` |
@@ -289,8 +305,8 @@ The comparator checks every field simultaneously after schema and artifact verif
 
 ### Quorum settlement and hidden canaries
 
-1. Two distinct allowlisted operators run each work-unit. On clean match, `quorum_set` contains both `evidence_id`s.
-2. On mismatch, a third distinct operator runs as tie-breaker. If exactly one pair matches within tolerance, that pair forms `quorum_set`. If overlapping pairs match (A-B and B-C pass, A-C fails) or all three disagree, the work-unit enters `needs_diagnosis`.
+1. Two distinct allowlisted operators run each work-unit. On clean match, `quorum_set` contains both `evidence_id`s (sorted canonically by `evidence_id` for arrival-order independence).
+2. On mismatch, a third distinct operator runs as tie-breaker. If all three pairs pass tolerance, `quorum_set` contains all three `evidence_id`s. If exactly one pair matches within tolerance, that pair forms `quorum_set`. If overlapping non-transitive pairs match (A-B and B-C pass, A-C fails) or all three disagree, the work-unit enters `needs_diagnosis`.
 3. Workers are never penalized solely for dissent. A private trusted anchor pool adjudicates disagreements and rotating undisclosed canary variants (maintained privately, refreshed on runtime updates, injected unpredictably, never exposed on public endpoints). A failed canary quarantines the worker and triggers hub-funded lookback re-verification of its recent unsettled or unanchored jobs.
 
 ## 9. Fixed-Price Balanced Credit Ledger (`vCU`)

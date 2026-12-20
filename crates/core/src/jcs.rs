@@ -1,0 +1,272 @@
+//! RFC 8785 JSON Canonicalization Scheme (JCS) writer and SHA-256 content hasher.
+//!
+//! Enforces UTF-16 code-unit property ordering (RFC 8785 Section 3.2.3),
+//! strict JSON string escaping, and ECMAScript IEEE-754 number formatting
+//! (RFC 8785 Section 3.2.2.3).
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cmp::Ordering;
+use serde::Serialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JcsError {
+    SerializeFailed(String),
+    NonFiniteFloat,
+}
+
+/// Serialize any `Serialize` value to canonical RFC 8785 JCS UTF-8 bytes.
+pub fn to_jcs_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, JcsError> {
+    let val = serde_json::to_value(value).map_err(|e| JcsError::SerializeFailed(format!("{e}")))?;
+    let mut out = String::new();
+    write_value(&val, &mut out)?;
+    Ok(out.into_bytes())
+}
+
+/// Compute `sha256:<64 lowercase hex>` over the RFC 8785 JCS bytes of `value`.
+pub fn sha256_jcs<T: Serialize>(value: &T) -> Result<String, JcsError> {
+    let bytes = to_jcs_bytes(value)?;
+    Ok(sha256_prefixed(&bytes))
+}
+
+/// Compute `sha256:<64 lowercase hex>` over raw bytes.
+pub fn sha256_prefixed(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    format!("sha256:{}", hex::encode(digest))
+}
+
+/// Compare two UTF-8 strings by their UTF-16 code units per RFC 8785 Section 3.2.3.
+fn cmp_utf16(a: &str, b: &str) -> Ordering {
+    let mut ia = a.encode_utf16();
+    let mut ib = b.encode_utf16();
+    loop {
+        match (ia.next(), ib.next()) {
+            (Some(ca), Some(cb)) => match ca.cmp(&cb) {
+                Ordering::Equal => continue,
+                ord => return ord,
+            },
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+        }
+    }
+}
+
+fn write_value(val: &Value, out: &mut String) -> Result<(), JcsError> {
+    match val {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                // Integers exactly representable in IEEE-754 f64 format identically via f64
+                // when |i| <= 2^53; larger i64 values format directly as exact decimal integers.
+                if (-9_007_199_254_740_992_i64..=9_007_199_254_740_992_i64).contains(&i) {
+                    write_es_f64(i as f64, out)?;
+                } else {
+                    out.push_str(&format!("{i}"));
+                }
+            } else if let Some(u) = n.as_u64() {
+                if u <= 9_007_199_254_740_992_u64 {
+                    write_es_f64(u as f64, out)?;
+                } else {
+                    out.push_str(&format!("{u}"));
+                }
+            } else if let Some(f) = n.as_f64() {
+                write_es_f64(f, out)?;
+            } else {
+                return Err(JcsError::NonFiniteFloat);
+            }
+        }
+        Value::String(s) => write_jcs_string(s, out),
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_value(item, out)?;
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+            entries.sort_by(|(ka, _), (kb, _)| cmp_utf16(ka, kb));
+            out.push('{');
+            for (i, (k, v)) in entries.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_jcs_string(k, out);
+                out.push(':');
+                write_value(v, out)?;
+            }
+            out.push('}');
+        }
+    }
+    Ok(())
+}
+
+fn write_jcs_string(s: &str, out: &mut String) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000C}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Format an IEEE-754 `f64` according to ECMAScript `Number::toString` (RFC 8785 Section 3.2.2.3).
+pub fn write_es_f64(x: f64, out: &mut String) -> Result<(), JcsError> {
+    if !x.is_finite() {
+        return Err(JcsError::NonFiniteFloat);
+    }
+    if x == 0.0 {
+        out.push('0');
+        return Ok(());
+    }
+    let neg = x.is_sign_negative();
+    let v = if neg { -x } else { x };
+    if neg {
+        out.push('-');
+    }
+
+    // Use ryu to obtain the exact shortest round-trip decimal representation,
+    // then normalize into ECMAScript's (digits, decimal_exp) form.
+    let mut buf = ryu::Buffer::new();
+    let raw = buf.format_finite(v);
+    let (digits, n) = parse_decimal_scientific(raw);
+    let k = digits.len() as i32;
+
+    if k <= n && n <= 21 {
+        out.push_str(&digits);
+        for _ in 0..(n - k) {
+            out.push('0');
+        }
+    } else if 0 < n && n <= 21 {
+        let split = n as usize;
+        out.push_str(&digits[..split]);
+        out.push('.');
+        out.push_str(&digits[split..]);
+    } else if -6 < n && n <= 0 {
+        out.push_str("0.");
+        for _ in 0..(-n) {
+            out.push('0');
+        }
+        out.push_str(&digits);
+    } else if k == 1 {
+        out.push_str(&digits);
+        out.push('e');
+        if n - 1 >= 0 {
+            out.push('+');
+        }
+        out.push_str(&format!("{}", n - 1));
+    } else {
+        out.push_str(&digits[..1]);
+        out.push('.');
+        out.push_str(&digits[1..]);
+        out.push('e');
+        if n - 1 >= 0 {
+            out.push('+');
+        }
+        out.push_str(&format!("{}", n - 1));
+    }
+    Ok(())
+}
+
+/// Parse a finite positive decimal string from `ryu` into `(significant_digits_without_trailing_zeros, n)`
+/// such that value = 0.<digits> * 10^n (matching ECMAScript spec notation).
+fn parse_decimal_scientific(s: &str) -> (String, i32) {
+    let (mantissa, exp) = match s.find(['e', 'E']) {
+        Some(idx) => {
+            let e: i32 = s[idx + 1..].parse().expect("valid ryu exponent");
+            (&s[..idx], e)
+        }
+        None => (s, 0),
+    };
+
+    let (int_part, frac_part) = match mantissa.find('.') {
+        Some(idx) => (&mantissa[..idx], &mantissa[idx + 1..]),
+        None => (mantissa, ""),
+    };
+
+    let mut combined = String::with_capacity(int_part.len() + frac_part.len());
+    combined.push_str(int_part);
+    combined.push_str(frac_part);
+
+    let leading_zeros = combined.bytes().take_while(|&b| b == b'0').count();
+    let trimmed = combined[leading_zeros..].trim_end_matches('0');
+    let n = (int_part.len() as i32) - (leading_zeros as i32) + exp;
+    (String::from(trimmed), n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rfc8785_numbers_golden() {
+        let cases = [
+            (0.0_f64, "0"),
+            (-0.0_f64, "0"),
+            (1.0_f64, "1"),
+            (55.0_f64, "55"),
+            (1e-6_f64, "0.000001"),
+            (1e-7_f64, "1e-7"),
+            (1e20_f64, "100000000000000000000"),
+            (1e21_f64, "1e+21"),
+            (333333333.33333329_f64, "333333333.3333333"),
+            (1e30_f64, "1e+30"),
+            (4.50_f64, "4.5"),
+            (2e-3_f64, "0.002"),
+            (0.000000000000000000000000001_f64, "1e-27"),
+        ];
+        for (input, expected) in cases {
+            let mut out = String::new();
+            write_es_f64(input, &mut out).unwrap();
+            assert_eq!(out, expected, "failed on {input}");
+        }
+        assert_eq!(write_es_f64(f64::NAN, &mut String::new()), Err(JcsError::NonFiniteFloat));
+        assert_eq!(write_es_f64(f64::INFINITY, &mut String::new()), Err(JcsError::NonFiniteFloat));
+    }
+
+    #[test]
+    fn rfc8785_utf16_key_sorting_golden() {
+        // RFC 8785 Section 3.2.3 sorting vector:
+        // U+1F600 (surrogate pair D83D DE00) MUST sort BEFORE U+FB33 (FB33)!
+        let val = json!({
+            "\u{20ac}": "Euro Sign",
+            "\r": "Carriage Return",
+            "1": "One",
+            "\u{0080}": "Control",
+            "\u{f600}": "Private Use",
+            "\u{1f600}": "Emoji",
+            "\u{00f6}": "Latin Small Letter O With Diaeresis"
+        });
+        let got = String::from_utf8(to_jcs_bytes(&val).unwrap()).unwrap();
+        let expected = "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\u{0080}\":\"Control\",\"\u{00f6}\":\"Latin Small Letter O With Diaeresis\",\"\u{20ac}\":\"Euro Sign\",\"\u{1f600}\":\"Emoji\",\"\u{f600}\":\"Private Use\"}";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn rfc8785_object_hash_determinism() {
+        let a = json!({"b": 1.0, "a": [true, null, -0.0]});
+        let b = json!({"a": [true, null, 0], "b": 1});
+        assert_eq!(to_jcs_bytes(&a).unwrap(), to_jcs_bytes(&b).unwrap());
+        assert_eq!(sha256_jcs(&a).unwrap(), sha256_jcs(&b).unwrap());
+    }
+}

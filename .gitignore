@@ -1,0 +1,4 @@
+/target/
+/local_cas/
+*.swp
+.DS_Store

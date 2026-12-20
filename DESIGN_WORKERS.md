@@ -1,7 +1,7 @@
-# Calcum Worker Profiles and Multi-Agent Protocol Design (v0.2)
+# Calcum Worker Profiles and Multi-Agent Protocol Design (v0.3)
 
 This document defines the exact runtime contract for `linux_oci`, `colab_ephemeral`, and `chaos_unikernel` workers plus the multi-agent research workflow.
-It aligns strictly with [SPEC.md](SPEC.md) (v0.3) and [DESIGN_HUB.md](DESIGN_HUB.md) (v0.2).
+It aligns strictly with [SPEC.md](SPEC.md) (v0.4) and [DESIGN_HUB.md](DESIGN_HUB.md) (v0.3).
 
 ## 1. Common Worker Contract
 
@@ -10,7 +10,7 @@ Every worker profile uses outbound-only hub polling (zero inbound firewall ports
 1. Authenticate with an Ed25519 key bound to an allowlisted operator (`worker_id = ed25519:<hex>`).
 2. Poll `POST /v1/worker/lease` advertising `worker_profile`, supported engines, CPU cores, RAM, and max wall-time budget.
 3. Verify the hub signature on the assignment, verify `workunit_id` matches the JCS hash of the canonical JSON manifest, and check `hard_deadline_at`.
-4. Run the job in isolation, upload missing artifacts via checksum-bound presigned `PUT` URLs, and call `POST /v1/worker/finalize`.
+4. Run the job in isolation, call `POST /v1/worker/submit` (idempotent on `assignment_id`) to register signed `evidence.json` and receive checksum-bound presigned `PUT` URLs for missing hashes, upload the artifacts to CAS, and call `POST /v1/worker/finalize`.
 5. Send heartbeats every 120 s on jobs over 5 min (bounded by `hard_deadline_at`).
 
 ## 2. Profile A: `linux_oci` (Rootless Podman Worker)

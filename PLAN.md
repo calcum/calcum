@@ -1,8 +1,8 @@
 # Calcum Master Plan (v0.3)
 
-**Calcum** (`calcum.org` / `calcum.at`, CLI `calcum`, `github.com/calcum`) is our open, Rust-first platform for first-principles scientific research and distributed verification.
+**Calcum** (`calcum.org`, `calcum.eu`, `calcum.net`, `calcum.at`, CLI `calcum`, `github.com/calcum`) is our open, Rust-first platform for first-principles scientific research and distributed verification.
 This document plans the product model, Rust and chaOS architecture, worker profiles, engine roadmap, repository layout, and risks.
-Normative schemas and security contracts live in [SPEC.md](SPEC.md) (v0.3), [DESIGN_HUB.md](DESIGN_HUB.md) (v0.2), [DESIGN_WORKERS.md](DESIGN_WORKERS.md) (v0.2), and [MILESTONE1.md](MILESTONE1.md) (v0.2).
+Normative schemas and security contracts live in [SPEC.md](SPEC.md) (v0.4), [DESIGN_HUB.md](DESIGN_HUB.md) (v0.3), [DESIGN_WORKERS.md](DESIGN_WORKERS.md) (v0.3), [DESIGN_AUTH_AND_STORAGE.md](DESIGN_AUTH_AND_STORAGE.md) (v0.1), and [MILESTONE1.md](MILESTONE1.md) (v0.3).
 
 ## 1. The 7-Stage First-Principles Research Process
 
@@ -52,37 +52,40 @@ Python stays strictly inside OCI images for Python-native engines (`mace-relax`,
 | Milestone 3 (3 to 4 weeks) | Rust `hub` (Postgres, S3 CAS, async Git Science CI, `3.0x` balanced `vCU` ledger), `worker-oci`, `worker-colab`, `chaos_unikernel` + `broker-chaos` (`hull-lp`, `flex-bilayer`, anchor), private canaries | `linux_oci`, `colab_ephemeral`, `chaos_unikernel` |
 | Milestone 4 (later) | Web forensics UI, trusted cross-vendor `audit` runners, adjudications, `qe-projwfc`, `qe-ph`, `lean4`, `pyscf`, `lammps`, `openfoam`, GPU isolation research | All profiles |
 
-## 6. Planned Rust Workspace Layout
+## 6. Multi-Repo Architecture (No Monorepo)
 
-```text
-calcum/
-  SPEC.md                      # Normative schemas, unit conversions, drift, and security
-  PLAN.md                      # Master product, stack, and milestone plan
-  DESIGN_HUB.md                # Hub API, Postgres canonical-byte schema, CAS, async Git CI
-  DESIGN_WORKERS.md            # linux_oci, colab_ephemeral, chaos_unikernel + broker, MCP
-  CASE_STUDY_SUPERCONDUCTOR.md # Forensic lessons from /home/sub/repos/superconductor
-  MILESTONE1.md                # Executable Milestone 1 SCF blueprint
-  Cargo.toml                   # Rust workspace manifest
-  schemas/                     # JSON Schema 2020-12 files
-  registry/                    # Signed upf_registry.json and containers.lock.json
-  containers/qe-7.2/           # Reproducible amd64 QE 7.2 OCI image (Forgejo CI)
-  fixtures/lbnof_v2/           # Consistent PBE+U SCF fixtures, raw XML/stdout, oracle.json
-  crates/
-    core/                      # no_std + alloc: JCS, SHA-256, invariants, AST, drift, qe_pw
-    solvers/                   # Milestone 2+ no_std + alloc: hull-lp, versioned BVS, flex-bilayer
-    cli/                       # std: YAML->JSON, JSON Schema, local CAS, Podman runner
-    mcp/                       # Milestone 2: Rust MCP server
-    worker-oci/                # Milestone 3: rootless Podman pull worker
-    worker-colab/              # Milestone 3: Colab conda pull worker + watchdog
-    worker-chaos/              # Milestone 3: chaOS PVH ELF (x86_64-unknown-none)
-    broker-chaos/              # Milestone 3: trusted Linux host broker (TLS + signing key)
-    hub/                       # Milestone 3: axum + Postgres + S3 CAS + bare Git Smart HTTP
-  tests/                       # Golden JCS, security, pw.in, XML/stdout, AST, and safe /out tests
+Calcum splits across five focused Git repositories (plus user research repos hosted on the hub) so heavy QE container builds, curated physics data, volunteer daemons, and hub ops never block each other.
+
+```mermaid
+flowchart TD
+    R1["calcum (MIT OR Apache-2.0): core no_std, cli, schemas"] --> R2["calcum-runtimes (MIT OR Apache-2.0): qe-7.2 and mace OCI, Colab"]
+    R1 --> R4["calcum-workers (MIT OR Apache-2.0): oci, colab, chaos, broker"]
+    R1 --> R5["calcum-hub (AGPL-3.0-only): axum, Postgres, CAS, Git CI, UI"]
+    R3["calcum-registry (CC-BY-4.0): UPF registry, protocols, fixtures"] --> R2
+    R3 --> R4
+    R3 --> R5
 ```
 
-## 7. Project Naming (Resolved)
+| Repository | Scope and contents | Why separate | Created in |
+|---|---|---|---|
+| `calcum` | `crates/core` (`no_std + alloc`), `crates/solvers` (M2), `crates/cli`, `crates/mcp` (M2), `schemas/`, `SPEC.md`, `PLAN.md`, golden tests | Keeps JCS, schemas, parser, and CLI lockstep-versioned. Small fast CI, publishes `calcum-core` by semver. | Milestone 1 |
+| `calcum-runtimes` | `containers/qe-7.2/`, `containers/mace/`, `colab/worker_bootstrap.sh`, `seccomp/`, signed `containers.lock.json` | Isolates 20 to 40 min Fortran/MPI and PyTorch OCI builds on `git04` CI from Rust and hub commits. | Milestone 1 |
+| `calcum-registry` | Signed `upf_registry.json`, official category `protocols/`, `bvs_params/` (M2), `fixtures/lbnof_v2/` + `oracle.json` + golden XML/stdout | Lets scientists curate UPFs, protocols, and large raw parser fixtures without touching Rust or bloating the CLI repo. | Milestone 1 |
+| `calcum-workers` | `worker-oci`, `worker-colab`, `worker-chaos` (chaOS PVH ELF), `broker-chaos` (Proxmox host broker) | Tiny auditable security boundary for volunteers and isolated `x86_64-unknown-none` `chaos.sub-net.at` CI deploys. | Milestone 3 |
+| `calcum-hub` | `hub` (`axum`, Postgres migrations, S3 CAS, bare Git Smart HTTP, async Science CI), `audit-runner` (M4), `web/` (`calcum.org`) | Keeps server migrations, web assets, and ops release cadence separate from offline CLI and volunteer binaries. | Milestone 3 |
+
+Sub-Net production deployment config (DNS, HAProxy, TLS, NetBox, Ansible) stays in `/home/sub/repos/sub-net/ansible`, never inside public `calcum` repositories.
+Each hosted scientific study (such as `sub/superconductor.git`) is its own user Git repository on the hub.
+
+### Versioning rule across repositories
+
+1. `calcum-core` publishes tagged releases (`v0.1.0`, `v0.2.0`) and `calcum-workers`, `calcum-hub`, and `calcum-runtimes` (`calcum-entry`) pin exact `calcum-core` tags.
+2. `calcum-registry` publishes signed tags (`reg-2026.12.1`) referenced by `upf_registry_version` and `upf_registry_sha256` inside protocols.
+3. Milestone 1 starts with only three repos (`calcum`, `calcum-runtimes`, `calcum-registry`). `calcum-workers` and `calcum-hub` are created when Milestone 3 starts.
+
+## 7. Project Naming and Domains (Resolved)
 
 Selected **Calcum** (`calcum`) on 2026-12-20 after live verification (see [HANDOVER_NAMING.md](HANDOVER_NAMING.md)):
 
 - **CLI / Crate / GitHub:** `calcum`, `crates.io/crates/calcum` (free), `github.com/calcum` (free).
-- **Domains (verified free):** `calcum.org`, `calcum.at`, `calcum.eu`, `calcum.net`, `calcum.dev`, `calcum.science`.
+- **Registered domains (requested 2026-12-20):** `calcum.org` (primary web and hub), `calcum.eu`, `calcum.net`, and `calcum.at` (redirects or regional mirrors).
