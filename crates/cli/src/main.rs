@@ -1,10 +1,13 @@
+mod cas;
+mod podman;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use calcum_core::ast::evaluate_claim;
-use calcum_core::compare::{compare_scf_pair, QuorumVerdict, settle_quorum};
+use calcum_core::compare::{compare_scf_pair, settle_quorum, QuorumVerdict};
 use calcum_core::crypto::HybridKeypair;
 use calcum_core::jcs::sha256_jcs;
 use calcum_core::qe_pw::{generate_pw_in, parse_qe_scf, validate_qe_scf};
@@ -48,10 +51,31 @@ enum Commands {
         #[arg(long)]
         stdout: PathBuf,
     },
-    /// Compare two or three evidence.json files under SPEC.md Section 8 drift rules
-    Compare {
-        files: Vec<PathBuf>,
+    /// Run a qe-pw scf workunit inside rootless Podman and store signed evidence into local CAS
+    Run {
+        #[arg(long)]
+        protocol: PathBuf,
+        #[arg(long)]
+        workunit: PathBuf,
+        #[arg(long)]
+        upf_dir: PathBuf,
+        #[arg(long, default_value = "./local_cas")]
+        cas_dir: PathBuf,
+        #[arg(long)]
+        image: String,
+        #[arg(long)]
+        seccomp: Option<PathBuf>,
+        #[arg(long)]
+        key_file: Option<PathBuf>,
+        #[arg(long, default_value_t = 4)]
+        cpus: u32,
+        #[arg(long, default_value_t = 8)]
+        ram_gb: u32,
+        #[arg(long, default_value_t = 4)]
+        mpi_ranks: u32,
     },
+    /// Compare two or three evidence.json files under SPEC.md Section 8 drift rules
+    Compare { files: Vec<PathBuf> },
     /// Evaluate claim.json against evidence bundles mapped as alias=path.json
     Verify {
         #[arg(long)]
@@ -64,6 +88,11 @@ enum Commands {
 fn read_json<T: serde::de::DeserializeOwned>(path: &PathBuf) -> Result<T, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
+}
+
+fn default_key_path() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| String::from("."));
+    PathBuf::from(home).join(".config").join("calcum").join("local.key")
 }
 
 fn main() -> ExitCode {
@@ -117,6 +146,24 @@ fn run(cli: Cli) -> Result<(), String> {
             let out_s = fs::read_to_string(&stdout).map_err(|e| format!("read stdout: {e}"))?;
             let obs = parse_qe_scf(&xml_s, &out_s, &wu).map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&obs).unwrap());
+            Ok(())
+        }
+        Commands::Run { protocol, workunit, upf_dir, cas_dir, image, seccomp, key_file, cpus, ram_gb, mpi_ranks } => {
+            let opts = podman::RunOptions {
+                protocol_path: protocol,
+                workunit_path: workunit,
+                upf_dir,
+                cas_dir,
+                image_digest: image,
+                seccomp_path: seccomp,
+                key_path: key_file.unwrap_or_else(default_key_path),
+                cpus,
+                ram_gb,
+                mpi_ranks,
+            };
+            let (sha, path) = podman::run_local_podman(&opts)?;
+            println!("evidence_cas_sha256: {sha}");
+            println!("evidence_cas_path: {}", path.display());
             Ok(())
         }
         Commands::Compare { files } => {

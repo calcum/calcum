@@ -1,0 +1,20 @@
+[package]
+name = "calcum-entry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Container entrypoint for pinned Quantum ESPRESSO 7.2 SCF runs in Calcum"
+
+[[bin]]
+name = "calcum-entry"
+path = "src/main.rs"
+
+[dependencies]
+calcum-core = { path = "../core" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true

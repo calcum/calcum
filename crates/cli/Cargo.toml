@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Calcum CLI for offline first-principles verification, JCS hashing, and hybrid PQC signing"
+description = "Calcum CLI for offline first-principles verification, JCS hashing, CAS, Podman execution, and hybrid PQC signing"
 
 [[bin]]
 name = "calcum"
@@ -15,6 +15,9 @@ path = "src/main.rs"
 [dependencies]
 calcum-core = { path = "../core" }
 clap.workspace = true
+hex.workspace = true
+libc.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+time.workspace = true
