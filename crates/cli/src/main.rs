@@ -1,5 +1,5 @@
 mod cas;
-mod podman;
+mod sandbox;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -51,7 +51,16 @@ enum Commands {
         #[arg(long)]
         stdout: PathBuf,
     },
-    /// Run a qe-pw scf workunit inside rootless Podman (or local dev Docker) and store signed evidence into local CAS
+    /// Install a SHA-256-locked conda-forge solver environment using verified micromamba
+    InstallRuntime {
+        #[arg(long)]
+        lock: PathBuf,
+        #[arg(long)]
+        env_dir: Option<PathBuf>,
+        #[arg(long)]
+        micromamba: Option<PathBuf>,
+    },
+    /// Run a qe-pw scf workunit inside bubblewrap (bwrap) and store signed evidence into local CAS
     Run {
         #[arg(long)]
         protocol: PathBuf,
@@ -59,14 +68,18 @@ enum Commands {
         workunit: PathBuf,
         #[arg(long)]
         upf_dir: PathBuf,
+        #[arg(long)]
+        lock: PathBuf,
+        #[arg(long)]
+        env_dir: Option<PathBuf>,
+        #[arg(long)]
+        entry_bin: Option<PathBuf>,
         #[arg(long, default_value = "./local_cas")]
         cas_dir: PathBuf,
-        #[arg(long)]
-        image: String,
-        #[arg(long, default_value = "podman")]
+        #[arg(long, default_value = "bwrap")]
         runtime: String,
-        #[arg(long)]
-        seccomp: Option<PathBuf>,
+        #[arg(long, default_value_t = false)]
+        systemd_limits: bool,
         #[arg(long)]
         key_file: Option<PathBuf>,
         #[arg(long, default_value_t = 4)]
@@ -92,9 +105,26 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &PathBuf) -> Result<T, String
     serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
 }
 
+fn cache_root() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| String::from("."));
+    PathBuf::from(home).join(".cache").join("calcum")
+}
+
 fn default_key_path() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| String::from("."));
     PathBuf::from(home).join(".config").join("calcum").join("local.key")
+}
+
+fn default_entry_bin() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join("calcum-entry");
+            if sibling.exists() {
+                return sibling;
+            }
+        }
+    }
+    PathBuf::from("/usr/bin/calcum-entry")
 }
 
 fn main() -> ExitCode {
@@ -150,21 +180,45 @@ fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&obs).unwrap());
             Ok(())
         }
-        Commands::Run { protocol, workunit, upf_dir, cas_dir, image, runtime, seccomp, key_file, cpus, ram_gb, mpi_ranks } => {
-            let opts = podman::RunOptions {
+        Commands::InstallRuntime { lock, env_dir, micromamba } => {
+            let target_env = env_dir.unwrap_or_else(|| cache_root().join("envs").join("qe-7.2"));
+            let mm = micromamba.unwrap_or_else(|| cache_root().join("bin").join("micromamba"));
+            let lock_sha = sandbox::install_runtime(&lock, &target_env, &mm)?;
+            println!("installed_env: {}", target_env.display());
+            println!("runtime_digest: {lock_sha}");
+            Ok(())
+        }
+        Commands::Run {
+            protocol,
+            workunit,
+            upf_dir,
+            lock,
+            env_dir,
+            entry_bin,
+            cas_dir,
+            runtime,
+            systemd_limits,
+            key_file,
+            cpus,
+            ram_gb,
+            mpi_ranks,
+        } => {
+            let opts = sandbox::RunOptions {
                 protocol_path: protocol,
                 workunit_path: workunit,
                 upf_dir,
                 cas_dir,
-                image_digest: image,
-                runtime_bin: runtime,
-                seccomp_path: seccomp,
+                env_dir: env_dir.unwrap_or_else(|| cache_root().join("envs").join("qe-7.2")),
+                lock_path: lock,
+                entry_bin: entry_bin.unwrap_or_else(default_entry_bin),
+                runtime_mode: runtime,
+                systemd_limits,
                 key_path: key_file.unwrap_or_else(default_key_path),
                 cpus,
                 ram_gb,
                 mpi_ranks,
             };
-            let (sha, path) = podman::run_local_podman(&opts)?;
+            let (sha, path) = sandbox::run_sandbox(&opts)?;
             println!("evidence_cas_sha256: {sha}");
             println!("evidence_cas_path: {}", path.display());
             Ok(())

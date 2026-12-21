@@ -1,47 +1,41 @@
-# Calcum Worker Profiles and Multi-Agent Protocol Design (v0.3)
+# Calcum Worker Profiles and Multi-Agent Protocol Design (v0.4)
 
-This document defines the exact runtime contract for `linux_oci`, `colab_ephemeral`, and `chaos_unikernel` workers plus the multi-agent research workflow.
+This document defines the exact runtime contract for `linux_bwrap`, `colab_ephemeral`, and `chaos_unikernel` workers plus the multi-agent research workflow.
 It aligns strictly with [SPEC.md](SPEC.md) (v0.4) and [DESIGN_HUB.md](DESIGN_HUB.md) (v0.3).
 
 ## 1. Common Worker Contract
 
 Every worker profile uses outbound-only hub polling (zero inbound firewall ports):
 
-1. Authenticate with an Ed25519 key bound to an allowlisted operator (`worker_id = ed25519:<hex>`).
+1. Authenticate with a hybrid `Ed25519 + ML-DSA-65` key bound to an allowlisted operator (`worker_id = wk_<32-hex>`).
 2. Poll `POST /v1/worker/lease` advertising `worker_profile`, supported engines, CPU cores, RAM, and max wall-time budget.
 3. Verify the hub signature on the assignment, verify `workunit_id` matches the JCS hash of the canonical JSON manifest, and check `hard_deadline_at`.
 4. Run the job in isolation, call `POST /v1/worker/submit` (idempotent on `assignment_id`) to register signed `evidence.json` and receive checksum-bound presigned `PUT` URLs for missing hashes, upload the artifacts to CAS, and call `POST /v1/worker/finalize`.
 5. Send heartbeats every 120 s on jobs over 5 min (bounded by `hard_deadline_at`).
 
-## 2. Profile A: `linux_oci` (Rootless Podman Worker)
+## 2. Profile A: `linux_bwrap` (Native Bubblewrap + Locked `conda-forge` Runtime)
 
-Milestone 1 to 3 support rootless `podman` only (Docker support waits for a separately tested seccomp and cgroup profile).
-The static Rust binary `worker-oci` validates canonical JSON on the host, verifies `upf_registry.json` signature and local UPF SHA-256 hashes, and mounts `/in/workunit.json` read-only.
+Calcum runs solvers natively without Docker or Podman.
+The Rust `calcum` host binary installs a SHA-256-locked upstream `conda-forge` environment (`calcum install-runtime --lock envs/qe-7.2/lock.json`) using verified `micromamba`, verifies `pw.x` and every UPF SHA-256 on the host, and executes `calcum-entry` inside `bubblewrap` (`bwrap`) with optional `systemd-run --user --scope` memory and CPU limits.
 
 ```bash
-podman run --rm \
-  --network=none \
-  --read-only \
-  --cap-drop=ALL \
-  --security-opt=no-new-privileges \
-  --security-opt=seccomp=/etc/calcum/seccomp-solver.json \
-  --user=65534:65534 \
-  --pids-limit=256 \
-  --cpus=8 \
-  --memory=16g \
-  --memory-swap=16g \
-  --tmpfs /work:rw,noexec,nosuid,nodev,size=4g \
-  -v /var/cache/calcum/upf:/upf:ro,Z \
-  -v /run/calcum/job-01/input:/in:ro,Z \
-  -v /run/calcum/job-01/output:/out:rw,Z \
-  git.exil.es/calcum/qe-7.2@sha256:<digest> \
-  --manifest /in/workunit.json --out /out
+bwrap \
+  --unshare-net --unshare-pid --unshare-uts \
+  --die-with-parent --new-session --clearenv \
+  --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 \
+  --ro-bind ~/.cache/calcum/envs/qe-7.2 ~/.cache/calcum/envs/qe-7.2 \
+  --ro-bind /usr/bin/calcum-entry /usr/local/bin/calcum-entry \
+  --ro-bind /var/cache/calcum/upf /upf \
+  --ro-bind /run/calcum/job-01/input /in \
+  --bind /run/calcum/job-01/output /out \
+  --proc /proc --dev /dev --tmpfs /tmp --tmpfs /work \
+  -- /usr/local/bin/calcum-entry --protocol /in/protocol.json --workunit /in/workunit.json --out-dir /out
 ```
 
 ### Host timeout and safe `/out` ingestion
 
-The private signing key never enters the container.
-On timeout, `worker-oci` sends `podman kill --signal SIGKILL`, reads any partial files safely, and synthesizes a host-signed `status: "timeout"` evidence bundle.
+The private signing key never enters the sandbox.
+On timeout, the host kills `bwrap` (`SIGKILL`), `--die-with-parent` terminates the entire PID namespace atomically, and the host synthesizes a signed `status: "timeout"` evidence bundle.
 All `/out` reads use descriptor-relative `openat` + `O_NOFOLLOW`, rejecting symlinks, hard links, devices, single files over `16 MiB`, and aggregate outputs over `32 MiB`.
 
 ## 3. Profile B: `colab_ephemeral` (Google Colab Indie Worker)

@@ -16,7 +16,7 @@ const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const PARSER_VERSION: &str = "calcum-qe-0.1.0";
 
 #[derive(Parser)]
-#[command(name = "calcum-entry", version, about = "Calcum OCI solver entrypoint (qe-pw scf)")]
+#[command(name = "calcum-entry", version, about = "Calcum sandboxed solver entrypoint (qe-pw scf)")]
 struct Args {
     #[arg(long)]
     protocol: PathBuf,
@@ -30,10 +30,12 @@ struct Args {
     work_dir: PathBuf,
     #[arg(long, default_value = "/out")]
     out_dir: PathBuf,
-    #[arg(long, default_value = "oci_x86_64")]
+    #[arg(long, default_value = "conda_qe72_x86_64")]
     runtime_class: String,
     #[arg(long, default_value = "local-dev")]
     runtime_digest: String,
+    #[arg(long, default_value = "linux_bwrap")]
+    worker_profile: String,
     #[arg(long, default_value_t = 1)]
     mpi_ranks: u32,
 }
@@ -159,6 +161,10 @@ fn execute(args: &Args) -> Result<(), String> {
     };
     cmd.env("OMP_NUM_THREADS", "1")
         .env("OPENBLAS_NUM_THREADS", "1")
+        .env("OMPI_MCA_btl", "self,vader")
+        .env("OMPI_MCA_btl_vader_single_copy_mechanism", "none")
+        .env("OMPI_MCA_pml", "ob1")
+        .env("OMPI_MCA_plm_rsh_agent", "")
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file));
 
@@ -243,7 +249,11 @@ fn execute(args: &Args) -> Result<(), String> {
         claim_revision_id: None,
         protocol_id: computed_pid,
         worker_id: String::from("wk_00000000000000000000000000000000"), // Replaced & signed by host
-        worker_profile: WorkerProfile::LinuxOci,
+        worker_profile: match args.worker_profile.as_str() {
+            "colab_ephemeral" => WorkerProfile::ColabEphemeral,
+            "chaos_unikernel" => WorkerProfile::ChaosUnikernel,
+            _ => WorkerProfile::LinuxBwrap,
+        },
         runtime_class: args.runtime_class.clone(),
         runtime_digest: args.runtime_digest.clone(),
         created_at,

@@ -717,7 +717,7 @@ mod tests {
             schema_version: "0.4".into(),
             engine: "qe-pw".into(),
             engine_version: "7.2".into(),
-            allowed_runtime_classes: alloc::vec!["oci_x86_64".into()],
+            allowed_runtime_classes: alloc::vec!["conda_qe72_x86_64".into()],
             functional: "PBE".into(),
             ecutwfc_ry: 55.0,
             ecutrho_ry: 440.0,
