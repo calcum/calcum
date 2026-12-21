@@ -440,8 +440,8 @@ fn parse_stdout_site_moments(stdout: &str, wu: &WorkUnitSpec) -> Result<BTreeMap
             let mut j = i + 1;
             while j < lines.len() && vals.len() < nat {
                 let l = lines[j].trim();
-                if l.starts_with("atom:") {
-                    if let Some((_, after_m)) = l.split_once("magn:") {
+                if l.starts_with("atom") {
+                    if let Some((_, after_m)) = l.split_once("magn=").or_else(|| l.split_once("magn:")) {
                         if let Some(tok) = after_m.split_whitespace().next() {
                             let m: f64 = tok
                                 .parse()
@@ -600,7 +600,7 @@ pub fn parse_qe_scf(xml_str: &str, stdout_str: &str, wu: &WorkUnitSpec) -> Resul
         forces_ev_a.push(fvec);
     }
 
-    // 5. Parse stress (Hartree/bohr^3 -> kbar) and pressure = -Tr(stress)/3
+    // 5. Parse stress (Hartree/bohr^3 -> kbar) and pressure = +Tr(stress)/3 (QE sign convention)
     let stress_txt = output
         .descendants()
         .find(|n| n.has_tag_name("stress"))
@@ -616,7 +616,7 @@ pub fn parse_qe_scf(xml_str: &str, stdout_str: &str, wu: &WorkUnitSpec) -> Resul
             stress_kbar[r][c] = flat_s[r * 3 + c] * HA_PER_BOHR3_TO_KBAR;
         }
     }
-    let pressure_kbar = -(stress_kbar[0][0] + stress_kbar[1][1] + stress_kbar[2][2]) / 3.0;
+    let pressure_kbar = (stress_kbar[0][0] + stress_kbar[1][1] + stress_kbar[2][2]) / 3.0;
 
     // 6. Magnetization (mu_B)
     let mag_node = output.descendants().find(|n| n.has_tag_name("magnetization"));
@@ -798,7 +798,7 @@ mod tests {
         let etot_ry = -200.0_f64; // Exact 2x factor: 1 Ha == 2 Ry
         let fx_ha = 0.001_f64;
         let fx_ry = 0.002_f64;
-        let s_ha = -1.0e-5_f64;
+        let s_ha = 1.0e-5_f64;
         let s_kbar = s_ha * HA_PER_BOHR3_TO_KBAR;
 
         let xml = format!(
@@ -835,19 +835,19 @@ mod tests {
              0.0 0.0 0.0 {s_kbar:.6} 0.000000 0.000000\n\
              0.0 0.0 0.0 0.000000 {s_kbar:.6} 0.000000\n\
              0.0 0.0 0.0 0.000000 0.000000 {s_kbar:.6}\n\
-             Magnetic moment per site  (spin on/off):\n\
-             atom:    1    charge:   17.2   magn:    1.7000\n\
-             atom:    2    charge:   17.2   magn:   -1.7000\n\
-             atom:    3    charge:    6.1   magn:    0.0000\n\
-             atom:    4    charge:    6.1   magn:    0.0000\n"
+             Magnetic moment per site  (integrated on atomic sphere of radius R)\n\
+             atom   1 (R=0.168)  charge=  7.6859  magn=  1.6036\n\
+             atom   2 (R=0.168)  charge=  7.6859  magn= -1.6036\n\
+             atom   3 (R=0.168)  charge=  5.7113  magn=  0.0000\n\
+             atom   4 (R=0.168)  charge=  5.7113  magn=  0.0000\n"
         );
 
         let obs = parse_qe_scf(&xml, &stdout, &wu).unwrap();
         assert!(fabs(obs.e_tot_ev - (-2721.1386245988)) < 1.0e-6);
         assert!(fabs(obs.forces_ev_a[0][0] - 0.05142208619) < 1.0e-7);
         assert!(obs.pressure_kbar > 2.9 && obs.pressure_kbar < 3.0);
-        assert_eq!(obs.site_magnetization_mu_b["Ni_1"], 1.7);
-        assert_eq!(obs.site_magnetization_mu_b["Ni_2"], -1.7);
+        assert_eq!(obs.site_magnetization_mu_b["Ni_1"], 1.6036);
+        assert_eq!(obs.site_magnetization_mu_b["Ni_2"], -1.6036);
 
         // Adversarial check: Ry/Ha factor-of-2 mismatch between XML and stdout MUST fail!
         let bad_stdout = stdout.replace(&format!("{etot_ry:.10}"), "-100.0000000000");
