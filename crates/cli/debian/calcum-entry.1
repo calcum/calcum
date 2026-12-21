@@ -1,0 +1,23 @@
+.TH CALCUM-ENTRY 1 "December 2026" "Calcum"
+.SH NAME
+calcum-entry \- execute a Calcum workunit inside a solver sandbox
+.SH SYNOPSIS
+.B calcum-entry
+.BI \-\-protocol " file"
+.BI \-\-workunit " file"
+.BI \-\-workunit-id " id"
+.RI [ options ]
+.SH DESCRIPTION
+This helper runs Quantum ESPRESSO and writes the result and supporting
+artifacts to the output directory.
+It does not create its own sandbox.
+Use
+.B calcum run
+rather than invoking the helper directly to isolate the solver and sign
+the evidence on the host.
+.PP
+Run
+.B calcum-entry \-\-help
+for the available directory, runtime and MPI options.
+.SH SEE ALSO
+.BR calcum (1)

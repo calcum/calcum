@@ -27,3 +27,5 @@ jobs:
           cargo check --locked --target x86_64-unknown-none -p calcum-core
           cargo test --locked -p calcum-core -p calcum-cli
           cargo check --locked -p calcum-entry
+          rustup component add clippy
+          cargo clippy --workspace --all-targets -- -D warnings

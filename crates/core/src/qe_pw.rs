@@ -137,7 +137,7 @@ pub fn validate_qe_scf(protocol: &ProtocolSpec, wu: &WorkUnitSpec) -> Result<(),
     if !wu.parameters.tprnfor || !wu.parameters.tstress {
         return Err(QeError::Validation(String::from("tprnfor and tstress must be true for Milestone 1 scf")));
     }
-    if wu.parameters.kgrid.iter().any(|&k| k == 0) || wu.parameters.kshift.iter().any(|&s| s > 1) {
+    if wu.parameters.kgrid.contains(&0) || wu.parameters.kshift.iter().any(|&s| s > 1) {
         return Err(QeError::Validation(String::from("invalid kgrid or kshift")));
     }
 
@@ -462,7 +462,7 @@ fn parse_stdout_site_moments(stdout: &str, wu: &WorkUnitSpec) -> Result<BTreeMap
     }
     let moments = last_moments.unwrap_or_else(|| alloc::vec![0.0; nat]);
     let mut map = BTreeMap::new();
-    for (site, m) in wu.structure.sites.iter().zip(moments.into_iter()) {
+    for (site, m) in wu.structure.sites.iter().zip(moments) {
         map.insert(site.site_id.clone(), m);
     }
     Ok(map)
@@ -475,8 +475,7 @@ pub fn parse_qe_scf(xml_str: &str, stdout_str: &str, wu: &WorkUnitSpec) -> Resul
 
     let output = doc
         .descendants()
-        .filter(|n| n.has_tag_name("output"))
-        .last()
+        .rfind(|n| n.has_tag_name("output"))
         .ok_or_else(|| QeError::XmlParse(String::from("missing <output> element")))?;
 
     // 1. Convergence check (never trust JOB DONE alone)

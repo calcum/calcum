@@ -266,7 +266,7 @@ pub fn evaluate_claim(
     let mut any_failed = false;
     let mut any_diag = false;
 
-    for (alias, _) in &claim.workunits.primary {
+    for alias in claim.workunits.primary.keys() {
         if claim.workunits.controls.contains_key(alias) {
             return EvaluationRecord {
                 claim_id: claim.claim_id.clone(),

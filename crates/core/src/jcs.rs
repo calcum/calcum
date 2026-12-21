@@ -167,22 +167,13 @@ pub fn write_es_f64(x: f64, out: &mut String) -> Result<(), JcsError> {
             out.push('0');
         }
         out.push_str(&digits);
-    } else if k == 1 {
-        out.push_str(&digits);
-        out.push('e');
-        if n - 1 >= 0 {
-            out.push('+');
-        }
-        out.push_str(&format!("{}", n - 1));
     } else {
         out.push_str(&digits[..1]);
-        out.push('.');
-        out.push_str(&digits[1..]);
-        out.push('e');
-        if n - 1 >= 0 {
-            out.push('+');
+        if k > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
         }
-        out.push_str(&format!("{}", n - 1));
+        out.push_str(&format!("e{:+}", n - 1));
     }
     Ok(())
 }
@@ -227,9 +218,11 @@ mod tests {
             (55.0_f64, "55"),
             (1e-6_f64, "0.000001"),
             (1e-7_f64, "1e-7"),
+            (1.25e-7_f64, "1.25e-7"),
             (1e20_f64, "100000000000000000000"),
             (1e21_f64, "1e+21"),
-            (333333333.33333329_f64, "333333333.3333333"),
+            (1.25e21_f64, "1.25e+21"),
+            ("333333333.33333329".parse::<f64>().unwrap(), "333333333.3333333"),
             (1e30_f64, "1e+30"),
             (4.50_f64, "4.5"),
             (2e-3_f64, "0.002"),

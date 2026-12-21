@@ -6,7 +6,24 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Calcum CLI for offline first-principles verification, JCS hashing, CAS, Podman execution, and hybrid PQC signing"
+description = "Calcum CLI for offline first-principles verification"
+
+[package.metadata.deb]
+revision = "0calcum1"
+maintainer = "Florian Berthold <florian.berthold@sub-net.at>"
+copyright = "2026 Florian Berthold (Sub-Net e.U.) and Calcum Contributors"
+section = "science"
+depends = "$auto, bubblewrap, curl"
+extended-description = "Run Quantum ESPRESSO in bubblewrap, sign the results and verify scientific claims against stored evidence. The solver and pseudopotentials are installed separately."
+changelog = "debian/changelog"
+assets = [
+    ["target/release/calcum", "usr/bin/calcum", "755"],
+    ["target/release/calcum-entry", "usr/bin/calcum-entry", "755"],
+    ["debian/calcum.1", "usr/share/man/man1/calcum.1", "644"],
+    ["debian/calcum-entry.1", "usr/share/man/man1/calcum-entry.1", "644"],
+    ["../../LICENSE-MIT", "usr/share/doc/calcum-cli/LICENSE-MIT", "644"],
+    ["../../LICENSE-APACHE", "usr/share/doc/calcum-cli/LICENSE-APACHE", "644"],
+]
 
 [[bin]]
 name = "calcum"

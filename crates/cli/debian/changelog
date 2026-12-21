@@ -1,0 +1,5 @@
+calcum-cli (0.1.0-0calcum1) unstable; urgency=medium
+
+  * Package the Calcum CLI and its sandbox entrypoint together.
+
+ -- Florian Berthold <florian.berthold@sub-net.at>  Mon, 21 Dec 2026 09:44:51 +0100

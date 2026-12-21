@@ -18,3 +18,7 @@ roxmltree.workspace = true
 ryu.workspace = true
 libm.workspace = true
 hex.workspace = true
+
+# Do not compile SHA-2's SSE intrinsics for the soft-float bare-metal target.
+[target.x86_64-unknown-none.dependencies]
+sha2 = { workspace = true, features = ["force-soft"] }

@@ -1,0 +1,31 @@
+.TH CALCUM 1 "December 2026" "Calcum"
+.SH NAME
+calcum \- run and verify first-principles calculations
+.SH SYNOPSIS
+.B calcum
+.I command
+.RI [ options ]
+.SH DESCRIPTION
+Use
+.B calcum validate
+with a protocol and a workunit to check their inputs before execution.
+.B calcum install-runtime
+installs the solver environment from a lock file.
+.B calcum run
+uses bubblewrap by default, checks the solver and pseudopotentials, and
+stores signed evidence in a local content-addressed store.
+.PP
+Use
+.B calcum compare
+to check agreement between evidence bundles and
+.B calcum verify
+to evaluate a claim against the evidence.
+.SH OPTIONS
+Run
+.B calcum \-\-help
+for the command list or
+.BI "calcum help " command
+for the arguments to a particular command.
+.SH SEE ALSO
+.BR calcum-entry (1),
+.BR bwrap (1)

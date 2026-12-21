@@ -15,7 +15,6 @@ pub const MAX_AGGREGATE_OUT_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct IngestedFile {
-    pub sha256: String,
     pub size_bytes: u64,
     pub bytes: Vec<u8>,
 }
@@ -114,9 +113,8 @@ pub fn ingest_out_dir_safe(out_dir: &Path) -> Result<BTreeMap<String, IngestedFi
             buf.extend_from_slice(&chunk[..n]);
         }
 
-        let sha256 = sha256_prefixed(&buf);
         let size_bytes = buf.len() as u64;
-        result.insert(fname, IngestedFile { sha256, size_bytes, bytes: buf });
+        result.insert(fname, IngestedFile { size_bytes, bytes: buf });
     }
     Ok(result)
 }
@@ -154,11 +152,12 @@ mod tests {
         // 3. Valid regular file succeeds and stores into CAS
         let d3 = temp_dir("ok");
         let cas = temp_dir("cas");
-        fs::write(d3.join("pw.in"), b"&CONTROL\n/\n").unwrap();
+        let input = b"&CONTROL\n/\n";
+        fs::write(d3.join("pw.in"), input).unwrap();
         let files = ingest_out_dir_safe(&d3).unwrap();
         assert_eq!(files.len(), 1);
         let sha = put_cas_bytes(&cas, &files["pw.in"].bytes).unwrap();
-        assert_eq!(sha, files["pw.in"].sha256);
+        assert_eq!(sha, sha256_prefixed(input));
         assert!(cas_path_for(&cas, &sha).unwrap().exists());
         let _ = fs::remove_dir_all(&d3);
         let _ = fs::remove_dir_all(&cas);

@@ -1,0 +1,3 @@
+# The bare-metal target does not support SSE. Use Dalek's scalar backend.
+[target.x86_64-unknown-none]
+rustflags = ['--cfg', 'curve25519_dalek_backend="serial"']
