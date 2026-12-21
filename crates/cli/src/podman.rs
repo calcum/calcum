@@ -26,6 +26,7 @@ pub struct RunOptions {
     pub upf_dir: PathBuf,
     pub cas_dir: PathBuf,
     pub image_digest: String,
+    pub runtime_bin: String,
     pub seccomp_path: Option<PathBuf>,
     pub key_path: PathBuf,
     pub cpus: u32,
@@ -114,7 +115,10 @@ pub fn run_local_podman(opts: &RunOptions) -> Result<(String, PathBuf), String> 
     fs::write(in_dir.join("workunit.json"), to_jcs_bytes(&wu).map_err(|e| format!("{e:?}"))?)
         .map_err(|e| format!("write in workunit: {e}"))?;
 
-    let mut cmd = Command::new("podman");
+    if opts.runtime_bin != "podman" && opts.runtime_bin != "docker" {
+        return Err(format!("unsupported runtime '{}': expected podman or docker", opts.runtime_bin));
+    }
+    let mut cmd = Command::new(&opts.runtime_bin);
     cmd.args([
         "run", "--rm", "--name", &job_tag,
         "--network=none",
@@ -156,7 +160,7 @@ pub fn run_local_podman(opts: &RunOptions) -> Result<(String, PathBuf), String> 
         }
         if started.elapsed() >= timeout {
             timed_out = true;
-            let _ = Command::new("podman").args(["kill", "--signal", "SIGKILL", &job_tag]).status();
+            let _ = Command::new(&opts.runtime_bin).args(["kill", "--signal", "SIGKILL", &job_tag]).status();
             let _ = child.wait();
             break;
         }

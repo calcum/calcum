@@ -51,7 +51,7 @@ enum Commands {
         #[arg(long)]
         stdout: PathBuf,
     },
-    /// Run a qe-pw scf workunit inside rootless Podman and store signed evidence into local CAS
+    /// Run a qe-pw scf workunit inside rootless Podman (or local dev Docker) and store signed evidence into local CAS
     Run {
         #[arg(long)]
         protocol: PathBuf,
@@ -63,6 +63,8 @@ enum Commands {
         cas_dir: PathBuf,
         #[arg(long)]
         image: String,
+        #[arg(long, default_value = "podman")]
+        runtime: String,
         #[arg(long)]
         seccomp: Option<PathBuf>,
         #[arg(long)]
@@ -148,13 +150,14 @@ fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&obs).unwrap());
             Ok(())
         }
-        Commands::Run { protocol, workunit, upf_dir, cas_dir, image, seccomp, key_file, cpus, ram_gb, mpi_ranks } => {
+        Commands::Run { protocol, workunit, upf_dir, cas_dir, image, runtime, seccomp, key_file, cpus, ram_gb, mpi_ranks } => {
             let opts = podman::RunOptions {
                 protocol_path: protocol,
                 workunit_path: workunit,
                 upf_dir,
                 cas_dir,
                 image_digest: image,
+                runtime_bin: runtime,
                 seccomp_path: seccomp,
                 key_path: key_file.unwrap_or_else(default_key_path),
                 cpus,
