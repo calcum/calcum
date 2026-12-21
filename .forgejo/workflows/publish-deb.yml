@@ -1,0 +1,64 @@
+name: publish-deb
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish built .deb to deb.exil.es (trixie)"
+        type: boolean
+        required: true
+        default: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_HOME: /var/lib/act_runner/.cargo
+  RUSTUP_HOME: /var/lib/act_runner/.rustup
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
+jobs:
+  package-and-publish:
+    runs-on: linux-amd64
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and verify Debian package
+        run: |
+          set -euo pipefail
+          export PATH="$CARGO_HOME/bin:$PATH"
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --release --locked --bins
+          TARGET_DIR="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import sys,json; print(json.load(sys.stdin)["target_directory"])')"
+          rm -f "$TARGET_DIR"/debian/*.deb
+          cargo deb --locked -p calcum-cli --no-build --compress-system
+          DEB_FILE="$(ls "$TARGET_DIR"/debian/*_amd64.deb | head -n 1)"
+          test -f "$DEB_FILE"
+          dpkg-deb --info "$DEB_FILE"
+          dpkg-deb --contents "$DEB_FILE"
+          mkdir -p dist
+          cp "$DEB_FILE" dist/
+          (cd dist && sha256sum *.deb > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Publish to deb.exil.es (trixie)
+        if: ${{ inputs.publish == true && github.ref == 'refs/heads/main' }}
+        env:
+          DEB_DEPLOY_HOST: ${{ secrets.DEB_DEPLOY_HOST }}
+        run: |
+          set -euo pipefail
+          test -n "${DEB_DEPLOY_HOST}" || { echo "FAIL: DEB_DEPLOY_HOST secret missing" >&2; exit 1; }
+          KEY="$HOME/.ssh/exiles_deb_deploy"
+          test -r "$KEY" || { echo "FAIL: $KEY missing" >&2; exit 1; }
+          DEB_FILE="$(ls dist/*_amd64.deb | head -n 1)"
+          DEB_BASE="$(basename "$DEB_FILE")"
+          PKG_NAME="$(dpkg-deb -f "$DEB_FILE" Package)"
+          PKG_VER="$(dpkg-deb -f "$DEB_FILE" Version)"
+          R="reprepro@${DEB_DEPLOY_HOST}"
+          SSH_OPTS=(-6 -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes)
+          scp "${SSH_OPTS[@]}" "$DEB_FILE" "${R}:/srv/repos/debian/incoming/${DEB_BASE}"
+          ssh "${SSH_OPTS[@]}" "$R" "cd /srv/repos/debian \
+            && (reprepro --waitforlock 30 remove trixie '${PKG_NAME}' || true) \
+            && reprepro --waitforlock 30 includedeb trixie '/srv/repos/debian/incoming/${DEB_BASE}' \
+            && reprepro --waitforlock 30 export trixie \
+            && rm -f '/srv/repos/debian/incoming/${DEB_BASE}'"
+          echo "Published ${PKG_NAME} ${PKG_VER} (${DEB_BASE}) to deb.exil.es (trixie)"
