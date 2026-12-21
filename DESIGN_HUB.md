@@ -34,7 +34,7 @@ CREATE TABLE operators (
 CREATE TABLE workers (
     worker_id         TEXT PRIMARY KEY CHECK (worker_id ~ '^wk_[0-9a-f]{32}$'),
     operator_id       UUID NOT NULL REFERENCES operators(operator_id),
-    profile           TEXT NOT NULL CHECK (profile IN ('linux_oci', 'colab_ephemeral', 'chaos_unikernel')),
+    profile           TEXT NOT NULL CHECK (profile IN ('linux_bwrap', 'colab_ephemeral', 'chaos_unikernel')),
     key_alg           TEXT NOT NULL CHECK (key_alg IN ('hybrid_ed25519_mldsa65', 'ed25519')),
     public_key_bytes  BYTEA NOT NULL,
     public_key_sha256 TEXT UNIQUE NOT NULL CHECK (public_key_sha256 ~ '^sha256:[0-9a-f]{64}$'),
@@ -201,7 +201,7 @@ CREATE TABLE credit_ledger (
 
 ### Scheduler pairing and secrecy invariants
 
-1. For `qe-pw`, if one counted vote has `worker_profile = 'colab_ephemeral'`, the scheduler restricts the second lease strictly to `linux_oci`. `chaos_unikernel` never counts as a second `qe-pw` compute vote.
+1. For `qe-pw`, if one counted vote has `worker_profile = 'colab_ephemeral'`, the scheduler restricts the second lease strictly to `linux_bwrap`. `chaos_unikernel` never counts as a second `qe-pw` compute vote.
 2. Public `GET` endpoints and global work-unit deduplication return ONLY rows where `workunits.visibility = 'public'` AND `quorum_state IN ('replicated_alpha', 'needs_diagnosis')`. Pre-quorum assignments, private projects, and `canary_private` work-units never leak.
 3. Failed attempts expire at `hard_deadline_at`, freeing the operator to retry or allowing another operator to lease.
 
