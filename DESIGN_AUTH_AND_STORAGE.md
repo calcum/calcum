@@ -9,8 +9,8 @@ Calcum never mixes platform source code, hosted user research repos, and heavy b
 
 ### Tier 1: Platform source code (five repos)
 
-- **Primary forge and CI:** Sub-Net's public Forgejo (`git.exil.es/calcum/*`) runs Forgejo Actions on `git04` to compile Rust binaries, check `no_std` targets, build and sign `qe-7.2` OCI images, and sign registry releases.
-- **Public mirror:** automated push mirrors publish all five repos to `github.com/calcum/*` and mirror signed OCI digests to `ghcr.io/calcum/*`.
+- **Primary forge, CI, and OCI registry:** Sub-Net's public Forgejo (`git.exil.es/calcum/*`) runs Forgejo Actions to compile Rust binaries, check `no_std` targets, build and publish signed `git.exil.es/calcum/qe-7.2` OCI images, and sign registry releases.
+- **Public mirror:** automated push mirrors publish all five repos to `github.com/calcum/*` as a read-only community mirror (no GitHub Actions, no GHCR).
 - **Sub-Net deployment and infra boundary:** DNS, HAProxy/Varnish, TLS, NetBox, LXCs, Authentik blueprints, Stalwart domains, and Ansible stay private in `/home/sub/repos/sub-net/ansible`. The owning `hermes -p sub-net` profile (`k3.1-pro-highspeed` on `kimi-coding`) runs those infra plays after owner approval.
 
 ### Tier 2: Hosted research repos (user claims and manifests)

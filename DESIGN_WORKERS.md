@@ -34,7 +34,7 @@ podman run --rm \
   -v /var/cache/calcum/upf:/upf:ro,Z \
   -v /run/calcum/job-01/input:/in:ro,Z \
   -v /run/calcum/job-01/output:/out:rw,Z \
-  ghcr.io/calcum/qe-7.2@sha256:<digest> \
+  git.exil.es/calcum/qe-7.2@sha256:<digest> \
   --manifest /in/workunit.json --out /out
 ```
 
