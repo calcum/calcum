@@ -262,4 +262,14 @@ mod tests {
         assert_eq!(to_jcs_bytes(&a).unwrap(), to_jcs_bytes(&b).unwrap());
         assert_eq!(sha256_jcs(&a).unwrap(), sha256_jcs(&b).unwrap());
     }
+
+    #[test]
+    fn serde_json_float_roundtrip_preserves_jcs_signature_bytes() {
+        // Real QE 7.2 smearing_ts_ev value where serde_json without `float_roundtrip`
+        // loses 1 ULP (-5.9153597266560555e-16 -> -5.915359726656055e-16) and breaks signatures.
+        let raw = r#"{"smearing_ts_ev":-5.9153597266560555e-16}"#;
+        let parsed: Value = serde_json::from_str(raw).unwrap();
+        let reencoded = String::from_utf8(to_jcs_bytes(&parsed).unwrap()).unwrap();
+        assert_eq!(reencoded, raw);
+    }
 }
