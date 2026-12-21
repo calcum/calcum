@@ -15,7 +15,6 @@ pub const MAX_AGGREGATE_OUT_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct IngestedFile {
-    pub name: String,
     pub sha256: String,
     pub size_bytes: u64,
     pub bytes: Vec<u8>,
@@ -117,7 +116,7 @@ pub fn ingest_out_dir_safe(out_dir: &Path) -> Result<BTreeMap<String, IngestedFi
 
         let sha256 = sha256_prefixed(&buf);
         let size_bytes = buf.len() as u64;
-        result.insert(fname.clone(), IngestedFile { name: fname, sha256, size_bytes, bytes: buf });
+        result.insert(fname, IngestedFile { sha256, size_bytes, bytes: buf });
     }
     Ok(result)
 }

@@ -23,8 +23,8 @@ Each study (such as `sub/superconductor.git`) lives as a bare Git repo served di
 
 ### Tier 3: Raw solver artifacts, Postgres, and Mail
 
-- **Content-addressed store (CAS):** write-once CAS reusing Sub-Net's `chaOS-blobd` design (adapted from `/home/sub/repos/nfa/chaOS-blobd`) behind an HTTPS upload gateway, keyed `sha256/<full64>`. Hard caps remain `16 MiB` per file and `32 MiB` aggregate per job. `chaOS-blobd` also enables direct Raw-L2 blob reads for `chaos_unikernel` workers.
-- **PostgreSQL 16:** dedicated `calcum` database and role on Sub-Net's normal shared Postgres cluster (never NFA's live game cluster). Stores canonical JCS `BYTEA`, search `JSONB`, job queues, `vCU` ledgers, and WAL backups.
+- **Content-addressed store (CAS):** write-once CAS reusing Sub-Net's `chaOS-blobd` design (adapted from `/home/sub/repos/nfa/chaOS-blobd`) running as a **chaOS PVH unikernel** over Raw-L2 (`0x88B5`, `virtio-pmem` hot-append), paired with the authenticated HTTPS write gateway inside the single `calcum-hub01` Linux LXC. Hard caps remain `16 MiB` per file and `32 MiB` aggregate per job.
+- **PostgreSQL:** dedicated `calcum` database and least-privilege `calcum_hub` role on the **NFA Patroni Postgres cluster (`nfa-pg`)**, keeping Sub-Net's critical core infra `pg-main` untouched. Stores canonical JCS `BYTEA`, search `JSONB`, job queues, `vCU` ledgers, and WAL backups.
 - **Email (`Stalwart`):** add `calcum.org`, `calcum.eu`, `calcum.net`, and `calcum.at` (plus `nfa.rs` if desired) with per-domain DKIM keys to the existing Exiles Stalwart instance. Reuses warm IP reputation and rDNS instead of maintaining another mail LXC.
 
 ## 2. Four-Actor Auth and Post-Quantum Signature Model

@@ -2,19 +2,28 @@ name: Calcum CI
 
 on:
   push:
-    branches: [main]
+    branches: ["main"]
   pull_request:
+
+concurrency:
+  group: ci-calcum-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_HOME: /var/lib/act_runner/.cargo
+  RUSTUP_HOME: /var/lib/act_runner/.rustup
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   check-and-test:
     runs-on: linux-amd64
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust targets
-        run: rustup target add x86_64-unknown-none
-      - name: Bare-metal no_std gate (calcum-core)
-        run: cargo check --target x86_64-unknown-none -p calcum-core
-      - name: Run unit tests (core + cli)
-        run: cargo test -p calcum-core -p calcum-cli
-      - name: Check calcum-entry binary
-        run: cargo check -p calcum-entry
+      - name: Bare-metal no_std gate + unit tests
+        run: |
+          export PATH="$CARGO_HOME/bin:$PATH"
+          rustup target add x86_64-unknown-none
+          cargo check --locked --target x86_64-unknown-none -p calcum-core
+          cargo test --locked -p calcum-core -p calcum-cli
+          cargo check --locked -p calcum-entry
