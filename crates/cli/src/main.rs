@@ -1,22 +1,24 @@
 mod cas;
+mod key;
+mod runtime;
 mod sandbox;
+mod verify;
 
-use std::collections::BTreeMap;
-use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use calcum_core::ast::evaluate_claim;
-use calcum_core::compare::{compare_scf_pair, settle_quorum, QuorumVerdict};
-use calcum_core::crypto::HybridKeypair;
 use calcum_core::jcs::sha256_jcs;
-use calcum_core::qe_pw::{generate_pw_in, parse_qe_scf, validate_qe_scf};
-use calcum_core::types::{ClaimSpec, EvidenceBundle, ProtocolSpec, WorkUnitSpec};
+use calcum_core::qe_pw::{generate_pw_in, parse_qe_scf};
+use calcum_core::types::{MAX_SINGLE_ARTIFACT_BYTES, WorkUnitSpec};
+use calcum_entry::{Job, read_bounded, read_json};
 use clap::{Parser, Subcommand};
-use rand::RngCore;
 
 #[derive(Parser)]
-#[command(name = "calcum", version, about = "Calcum first-principles scientific verification CLI")]
+#[command(
+    name = "calcum",
+    version,
+    about = "Calcum first-principles scientific verification CLI"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -24,8 +26,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Generate a new hybrid Ed25519 + ML-DSA-65 public identity and print its worker_id
-    Keygen,
+    /// Load or create the run identity and print its public key
+    Keygen {
+        #[arg(long)]
+        key_file: Option<PathBuf>,
+    },
     /// Compute canonical RFC 8785 JCS SHA-256 content hash of a JSON manifest
     Hash { path: PathBuf },
     /// Validate a protocol + workunit JSON pair against Calcum v0.4 invariants
@@ -55,6 +60,12 @@ enum Commands {
     InstallRuntime {
         #[arg(long)]
         lock: PathBuf,
+        /// Independently trusted sha256:<hex> of the exact lock file
+        #[arg(long)]
+        lock_sha256: String,
+        /// Atomically publish a shared receipt here instead of in the private cache
+        #[arg(long, value_name = "PATH")]
+        runtime_receipt: Option<PathBuf>,
         #[arg(long)]
         env_dir: Option<PathBuf>,
         #[arg(long)]
@@ -62,6 +73,8 @@ enum Commands {
     },
     /// Run a qe-pw scf workunit inside bubblewrap (bwrap) and store signed evidence into local CAS
     Run {
+        #[command(flatten)]
+        lease: Box<sandbox::Lease>,
         #[arg(long)]
         protocol: PathBuf,
         #[arg(long)]
@@ -70,6 +83,9 @@ enum Commands {
         upf_dir: PathBuf,
         #[arg(long)]
         lock: PathBuf,
+        /// Read the trusted install receipt here instead of in the private cache
+        #[arg(long, value_name = "PATH")]
+        runtime_receipt: Option<PathBuf>,
         #[arg(long)]
         env_dir: Option<PathBuf>,
         #[arg(long)]
@@ -80,6 +96,7 @@ enum Commands {
         runtime: String,
         #[arg(long, default_value_t = false)]
         systemd_limits: bool,
+        /// Signing key (must already exist for hub_assigned runs)
         #[arg(long)]
         key_file: Option<PathBuf>,
         #[arg(long, default_value_t = 4)]
@@ -90,19 +107,20 @@ enum Commands {
         mpi_ranks: u32,
     },
     /// Compare two or three evidence.json files under SPEC.md Section 8 drift rules
-    Compare { files: Vec<PathBuf> },
+    Compare {
+        #[command(flatten)]
+        trust: verify::Trust,
+        files: Vec<PathBuf>,
+    },
     /// Evaluate claim.json against evidence bundles mapped as alias=path.json
     Verify {
+        #[command(flatten)]
+        trust: verify::Trust,
         #[arg(long)]
         claim: PathBuf,
         #[arg(long = "evidence")]
         evidence_pairs: Vec<String>,
     },
-}
-
-fn read_json<T: serde::de::DeserializeOwned>(path: &PathBuf) -> Result<T, String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
 }
 
 fn cache_root() -> PathBuf {
@@ -112,7 +130,10 @@ fn cache_root() -> PathBuf {
 
 fn default_key_path() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| String::from("."));
-    PathBuf::from(home).join(".config").join("calcum").join("local.key")
+    PathBuf::from(home)
+        .join(".config")
+        .join("calcum")
+        .join("local.key")
 }
 
 fn default_entry_bin() -> PathBuf {
@@ -140,16 +161,22 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), String> {
     match cli.command {
-        Commands::Keygen => {
-            let mut ed_seed = [0u8; 32];
-            let mut pq_seed = [0u8; 32];
-            rand::thread_rng().fill_bytes(&mut ed_seed);
-            rand::thread_rng().fill_bytes(&mut pq_seed);
-            let kp = HybridKeypair::from_seeds(ed_seed, pq_seed);
+        Commands::Keygen { key_file } => {
+            let kp = key::load_or_create_local_key(&key_file.unwrap_or_else(default_key_path))?;
             let pk = kp.public_key();
-            println!("worker_id: {}", pk.worker_id().map_err(|e| format!("{e:?}"))?);
+            println!(
+                "public_key: {}",
+                serde_json::to_string(&pk).map_err(|e| e.to_string())?
+            );
+            println!(
+                "worker_id: {}",
+                pk.worker_id().map_err(|e| format!("{e:?}"))?
+            );
             println!("key_alg: {}", pk.key_alg);
-            println!("fingerprint: {}", pk.sha256_fingerprint().map_err(|e| format!("{e:?}"))?);
+            println!(
+                "fingerprint: {}",
+                pk.sha256_fingerprint().map_err(|e| format!("{e:?}"))?
+            );
             Ok(())
         }
         Commands::Hash { path } => {
@@ -159,40 +186,60 @@ fn run(cli: Cli) -> Result<(), String> {
             Ok(())
         }
         Commands::Validate { protocol, workunit } => {
-            let p: ProtocolSpec = read_json(&protocol)?;
-            let wu: WorkUnitSpec = read_json(&workunit)?;
-            validate_qe_scf(&p, &wu).map_err(|e| format!("{e:?}"))?;
-            println!("OK protocol_id={} workunit_id={}", sha256_jcs(&p).unwrap(), sha256_jcs(&wu).unwrap());
+            let job = Job::load(&protocol, &workunit)?;
+            println!(
+                "OK protocol_id={} workunit_id={}",
+                job.wu.protocol_id, job.wid
+            );
             Ok(())
         }
         Commands::GenInput { protocol, workunit } => {
-            let p: ProtocolSpec = read_json(&protocol)?;
-            let wu: WorkUnitSpec = read_json(&workunit)?;
-            let pw_in = generate_pw_in(&p, &wu).map_err(|e| format!("{e:?}"))?;
+            let job = Job::load(&protocol, &workunit)?;
+            let pw_in = generate_pw_in(&job.protocol, &job.wu).map_err(|e| format!("{e:?}"))?;
             print!("{pw_in}");
             Ok(())
         }
-        Commands::ParseQe { workunit, xml, stdout } => {
+        Commands::ParseQe {
+            workunit,
+            xml,
+            stdout,
+        } => {
             let wu: WorkUnitSpec = read_json(&workunit)?;
-            let xml_s = fs::read_to_string(&xml).map_err(|e| format!("read xml: {e}"))?;
-            let out_s = fs::read_to_string(&stdout).map_err(|e| format!("read stdout: {e}"))?;
+            let xml_s = String::from_utf8(read_bounded(&xml, MAX_SINGLE_ARTIFACT_BYTES)?)
+                .map_err(|e| e.to_string())?;
+            let out_s = String::from_utf8(read_bounded(&stdout, MAX_SINGLE_ARTIFACT_BYTES)?)
+                .map_err(|e| e.to_string())?;
             let obs = parse_qe_scf(&xml_s, &out_s, &wu).map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&obs).unwrap());
             Ok(())
         }
-        Commands::InstallRuntime { lock, env_dir, micromamba } => {
+        Commands::InstallRuntime {
+            lock,
+            lock_sha256,
+            runtime_receipt,
+            env_dir,
+            micromamba,
+        } => {
             let target_env = env_dir.unwrap_or_else(|| cache_root().join("envs").join("qe-7.2"));
             let mm = micromamba.unwrap_or_else(|| cache_root().join("bin").join("micromamba"));
-            let lock_sha = sandbox::install_runtime(&lock, &target_env, &mm)?;
+            let lock_sha = runtime::install_runtime(
+                &lock,
+                &lock_sha256,
+                &target_env,
+                &mm,
+                runtime_receipt.as_deref(),
+            )?;
             println!("installed_env: {}", target_env.display());
             println!("runtime_digest: {lock_sha}");
             Ok(())
         }
         Commands::Run {
+            lease,
             protocol,
             workunit,
             upf_dir,
             lock,
+            runtime_receipt,
             env_dir,
             entry_bin,
             cas_dir,
@@ -204,12 +251,14 @@ fn run(cli: Cli) -> Result<(), String> {
             mpi_ranks,
         } => {
             let opts = sandbox::RunOptions {
+                lease: *lease,
                 protocol_path: protocol,
                 workunit_path: workunit,
                 upf_dir,
                 cas_dir,
                 env_dir: env_dir.unwrap_or_else(|| cache_root().join("envs").join("qe-7.2")),
                 lock_path: lock,
+                runtime_receipt,
                 entry_bin: entry_bin.unwrap_or_else(default_entry_bin),
                 runtime_mode: runtime,
                 systemd_limits,
@@ -223,44 +272,11 @@ fn run(cli: Cli) -> Result<(), String> {
             println!("evidence_cas_path: {}", path.display());
             Ok(())
         }
-        Commands::Compare { files } => {
-            if files.len() == 2 {
-                let a: EvidenceBundle = read_json(&files[0])?;
-                let b: EvidenceBundle = read_json(&files[1])?;
-                let cmp = compare_scf_pair(&files[0].display().to_string(), &a, &files[1].display().to_string(), &b);
-                println!("{}", serde_json::to_string_pretty(&cmp).unwrap());
-                if cmp.passed { Ok(()) } else { Err(String::from("pair drift check failed")) }
-            } else if files.len() == 3 {
-                let mut items = Vec::new();
-                for f in &files {
-                    let b: EvidenceBundle = read_json(f)?;
-                    items.push((f.display().to_string(), b));
-                }
-                let res = settle_quorum(&items);
-                println!("{}", serde_json::to_string_pretty(&res).unwrap());
-                if res.verdict == QuorumVerdict::ReplicatedAlpha { Ok(()) } else { Err(res.note) }
-            } else {
-                Err(String::from("compare requires 2 or 3 evidence.json files"))
-            }
-        }
-        Commands::Verify { claim, evidence_pairs } => {
-            let claim_spec: ClaimSpec = read_json(&claim)?;
-            let mut map: BTreeMap<String, Vec<(String, EvidenceBundle)>> = BTreeMap::new();
-            for pair in evidence_pairs {
-                let (alias, path_str) = pair
-                    .split_once('=')
-                    .ok_or_else(|| format!("expected --evidence alias=path.json, got {pair}"))?;
-                let p = PathBuf::from(path_str);
-                let b: EvidenceBundle = read_json(&p)?;
-                map.entry(alias.to_string()).or_default().push((path_str.to_string(), b));
-            }
-            let rec = evaluate_claim(&claim_spec, &map);
-            println!("{}", serde_json::to_string_pretty(&rec).unwrap());
-            if rec.overall_state == "replicated_alpha" {
-                Ok(())
-            } else {
-                Err(format!("claim verification state: {}", rec.overall_state))
-            }
-        }
+        Commands::Compare { trust, files } => verify::compare(trust, files),
+        Commands::Verify {
+            trust,
+            claim,
+            evidence_pairs,
+        } => verify::verify(trust, &claim, evidence_pairs),
     }
 }

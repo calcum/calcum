@@ -30,7 +30,8 @@ Each study (such as `sub/superconductor.git`) lives as a bare Git repo served di
 ## 2. Four-Actor Auth and Post-Quantum Signature Model
 
 Pure Ed25519 is not post-quantum safe against a future quantum computer running Shor's algorithm, while SHA-256 content hashes stay safe (128-bit Grover security).
-Calcum uses algorithm-agile hybrid signatures (`hybrid_ed25519_mldsa65`, combining Ed25519 with NIST FIPS 204 ML-DSA-65 via `no_std` `fips204`) for every archival signature (`evidence.json`, `upf_registry.json`, `containers.lock.json`, `audit_reports`, `adjudications`).
+In 0.2.0, Calcum verifies both Ed25519 and ML-DSA-65 signatures on each `EvidenceBundle` and `AuditReport` (`hybrid_ed25519_mldsa65`, using `no_std` `fips204` for NIST FIPS 204).
+Adjudications require an OIDC-authenticated admin session. Each adjudication binds the `decision_id` to the verified SHA-256 digest of the rationale. Post-quantum auditor-key signing of adjudications is deferred.
 The offline root key can also use NIST FIPS 205 `SLH-DSA-SHA2-128s`.
 
 | Actor | Auth mechanism | Scopes and TTL | Secret storage |
@@ -38,7 +39,7 @@ The offline root key can also use NIST FIPS 205 `SLH-DSA-SHA2-128s`.
 | Humans (`calcum.org` web) | Standard OIDC via a new **Calcum Brand + Application** on Sub-Net's community Authentik cluster (`nfa-auth01-03`, same cluster as `auth.nfa.rs` and `auth.exil.es`) served at `auth.calcum.org`. Invite-only in Milestone 3 (`g-calcum-*` groups), open Passkeys/GitHub/ORCID in Milestone 4. | Browser sessions (`HttpOnly`, `SameSite=Lax`, short TTL). Manage account, mint PATs, enroll or revoke workers, file appeals. | Community Authentik (`nfa-auth01-03`, never `.edu` gated) |
 | CLI and AI agents (`calcum`, `calcum-mcp`, `git push`) | `calcum login` via Authentik OAuth2 `device_code` flow (`https://auth.calcum.org/device`) exchanges for a scoped Personal Access Token (`cal_pat_...`, SHA-256 hashed in Postgres) | Fine-grained scopes (`git:push`, `claims:write`, `workunits:submit`) plus daily `vCU` spend cap. 30 to 90 day TTL, instant revoke. | OS keyring or `~/.config/calcum/credentials` (`0600`) |
 | Workers (`worker-oci`, `worker-colab`, `broker-chaos`) | Per-worker hybrid `Ed25519 + ML-DSA-65` identity (`worker_id = wk_<32-hex>` fingerprint of canonical public key bundle) enrolled via 15 min one-time token (`cal_enr_...`) | Ed25519 signs live HTTP requests (`+/- 60 s` replay window). Hybrid `Ed25519 + ML-DSA-65` signs every archival `evidence.json`. | Host `/etc/calcum/worker.key` (`0600`) or broker host. Never inside Podman or chaOS VM. |
-| Platform trust roots (Hub, Registry, Audit Runners) | Split offline root key (`hybrid_ed25519_mldsa65` or `slh_dsa_128s`) plus online hub and `trusted_audit_runners` hybrid keys | Offline root signs `upf_registry.json`, `containers.lock.json`, and hub key rotation. Online hub signs assignments. | Offline root in OpenBao or hardware key. Online key via OpenBao and systemd `LoadCredentialEncrypted`. |
+| Platform trust roots (Hub, Registry, Audit Runners) | Split offline root key (`hybrid_ed25519_mldsa65` or `slh_dsa_128s`), hub TLS certificate, and `trusted_audit_runners` hybrid keys | Offline root signs `upf_registry.json`, `containers.lock.json`, and hub key rotation. In 0.2.0, assignment leases are TLS-authenticated; `hub_signature` is reserved. | Offline root in OpenBao or hardware key. Online key via OpenBao and systemd `LoadCredentialEncrypted`. |
 
 ## 3. Security Rules for Auth Flows
 

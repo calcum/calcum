@@ -1,3 +1,13 @@
+calcum-cli (0.2.0-1) unstable; urgency=high
+
+  * Authenticate evidence and runtime archives; harden solver isolation,
+    artifact ingestion, and QE validation.
+  * Bind shared assignments to workunits and immutable hard deadlines.
+  * Support read-only credentials, shared runtime receipts, and clean
+    cancellation of solver process groups.
+
+ -- Florian Berthold <florian.berthold@sub-net.at>  Tue, 22 Dec 2026 03:48:59 +0100
+
 calcum-cli (0.1.0-0calcum1) unstable; urgency=medium
 
   * Package the Calcum CLI and its sandbox entrypoint together.

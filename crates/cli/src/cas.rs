@@ -1,165 +1,196 @@
-//! Local content-addressed store (CAS) and hardened `/out` ingestion using
-//! `openat` + `O_NOFOLLOW`, rejecting symlinks, hard links, devices, and oversized outputs.
-
-use std::collections::BTreeMap;
-use std::ffi::CString;
-use std::fs::{self, File};
-use std::io::Read;
-use std::os::fd::{AsRawFd, FromRawFd};
-use std::path::{Path, PathBuf};
-
+//! Descriptor-relative CAS and sandbox output ingestion.
 use calcum_core::jcs::sha256_prefixed;
+use calcum_core::types::{
+    EVIDENCE_FILE, MAX_AGGREGATE_OUT_BYTES, MAX_SINGLE_ARTIFACT_BYTES, artifact_spec, valid_sha256,
+};
+use calcum_entry::{MAX_JSON, bounded, directory, regular_at};
+use rustix::fs::{
+    AtFlags, Mode, OFlags, RenameFlags, fchmod, mkdirat, openat, renameat_with, unlinkat,
+};
+use rustix::io::Errno;
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::os::fd::AsRawFd;
+use std::path::{Component, Path, PathBuf};
 
-pub const MAX_SINGLE_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
-pub const MAX_AGGREGATE_OUT_BYTES: u64 = 32 * 1024 * 1024;
-
-#[derive(Debug, Clone)]
-pub struct IngestedFile {
-    pub size_bytes: u64,
-    pub bytes: Vec<u8>,
+fn bucket(root: &Path, digest: &str, create: bool) -> io::Result<File> {
+    if !valid_sha256(digest) {
+        return Err(io::Error::other("bad SHA-256"));
+    }
+    let h = &digest[7..];
+    pinned_dir(
+        &root.join("sha256").join(&h[..2]).join(&h[2..4]),
+        create.then_some(0o700),
+    )
 }
 
-/// Write raw `bytes` into `<cas_root>/sha256/<ab>/<cd>/<full64>` and return `sha256:<hex>`.
-pub fn put_cas_bytes(cas_root: &Path, bytes: &[u8]) -> Result<String, String> {
+/// Walk even caller-supplied parents without following links. Never reopen
+/// a directory by pathname after checking or creating it.
+pub fn pinned_dir(path: &Path, create_mode: Option<u32>) -> io::Result<File> {
+    let mut dir = directory(if path.is_absolute() {
+        Path::new("/")
+    } else {
+        Path::new(".")
+    })?;
+    for component in path.components() {
+        let (part, mode) = match component {
+            Component::Normal(s) => (s, create_mode),
+            Component::ParentDir => (component.as_os_str(), None),
+            _ => continue,
+        };
+        let mut created = None;
+        if let Some(mode) = mode.map(Mode::from_raw_mode) {
+            match mkdirat(&dir, part, mode) {
+                Ok(()) => {
+                    created = Some(mode);
+                    dir.sync_all()?;
+                }
+                Err(Errno::EXIST) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        dir = openat(
+            &dir,
+            part,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?
+        .into();
+        // A restrictive install umask must not hide a new shared receipt
+        // directory from the worker. Never chmod existing parents.
+        if let Some(mode) = created.filter(|&m| m != Mode::RWXU) {
+            fchmod(&dir, mode)?;
+        }
+    }
+    Ok(dir)
+}
+
+/// Publish a synced private file. The losing writer must read the winner.
+pub fn publish(dir: &File, name: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = format!(".tmp-{:032x}", rand::random::<u128>());
+    let mut f: File = openat(
+        dir,
+        tmp.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?
+    .into();
+    let result = (|| -> io::Result<()> {
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        renameat_with(dir, tmp.as_str(), dir, name, RenameFlags::NOREPLACE)?;
+        dir.sync_all()
+    })();
+    if result.is_err() {
+        let _ = unlinkat(dir, tmp.as_str(), AtFlags::empty());
+    }
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        other => other,
+    }
+}
+
+fn verified(dir: &File, sha: &str, size: u64) -> Result<Vec<u8>, String> {
+    let f = regular_at(dir, Path::new(&sha[7..])).map_err(|e| format!("CAS {sha}: {e}"))?;
+    let bytes = bounded(f, size.min(MAX_SINGLE_ARTIFACT_BYTES))?;
+    if bytes.len() as u64 != size || sha256_prefixed(&bytes) != sha {
+        return Err(format!("CAS length/digest mismatch: {sha}"));
+    }
+    Ok(bytes)
+}
+
+pub fn get(root: &Path, sha: &str, size: u64) -> Result<Vec<u8>, String> {
+    let dir = bucket(root, sha, false).map_err(|e| e.to_string())?;
+    verified(&dir, sha, size)
+}
+
+pub fn put_cas_bytes(root: &Path, bytes: &[u8]) -> Result<String, String> {
     if bytes.len() as u64 > MAX_SINGLE_ARTIFACT_BYTES {
-        return Err(format!("object size {} exceeds 16 MiB cap", bytes.len()));
+        return Err("oversized CAS object".into());
     }
     let sha = sha256_prefixed(bytes);
-    let hex_part = &sha[7..];
-    let dir = cas_root.join("sha256").join(&hex_part[0..2]).join(&hex_part[2..4]);
-    fs::create_dir_all(&dir).map_err(|e| format!("mkdir cas: {e}"))?;
-    let dst = dir.join(hex_part);
-    if !dst.exists() {
-        let tmp = dir.join(format!(".tmp-{hex_part}-{}", std::process::id()));
-        fs::write(&tmp, bytes).map_err(|e| format!("write cas tmp: {e}"))?;
-        fs::rename(&tmp, &dst).map_err(|e| format!("rename cas: {e}"))?;
-    }
+    let dir = bucket(root, &sha, true).map_err(|e| e.to_string())?;
+    publish(&dir, Path::new(&sha[7..]), bytes).map_err(|e| e.to_string())?;
+    verified(&dir, &sha, bytes.len() as u64)?;
     Ok(sha)
 }
 
-pub fn cas_path_for(cas_root: &Path, sha256: &str) -> Result<PathBuf, String> {
-    let hex_part = sha256
-        .strip_prefix("sha256:")
-        .ok_or_else(|| format!("invalid sha256 prefix: {sha256}"))?;
-    if hex_part.len() != 64 || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(format!("invalid sha256 hex: {sha256}"));
+pub fn cas_path_for(root: &Path, sha: &str) -> Result<PathBuf, String> {
+    if !valid_sha256(sha) {
+        return Err("bad SHA-256".into());
     }
-    Ok(cas_root.join("sha256").join(&hex_part[0..2]).join(&hex_part[2..4]).join(hex_part))
+    let h = &sha[7..];
+    Ok(root.join("sha256").join(&h[..2]).join(&h[2..4]).join(h))
 }
 
-/// Safely read regular files from a container-writable output directory via `openat` + `O_NOFOLLOW`.
-/// Rejects symlinks, hard links (`st_nlink > 1`), non-regular files, files > 16 MiB, and total > 32 MiB.
-pub fn ingest_out_dir_safe(out_dir: &Path) -> Result<BTreeMap<String, IngestedFile>, String> {
-    let c_dir = CString::new(out_dir.to_string_lossy().as_bytes())
-        .map_err(|_| String::from("invalid out_dir path"))?;
-    let dir_fd = unsafe { libc::open(c_dir.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
-    if dir_fd < 0 {
-        return Err(format!("open out_dir {}: {}", out_dir.display(), std::io::Error::last_os_error()));
-    }
-    let dir_guard = unsafe { File::from_raw_fd(dir_fd) };
-
-    let mut result = BTreeMap::new();
-    let mut total_bytes: u64 = 0;
-
-    let entries = fs::read_dir(out_dir).map_err(|e| format!("read_dir {}: {e}", out_dir.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("dir entry: {e}"))?;
-        let fname = entry.file_name().to_string_lossy().into_owned();
-        if fname.contains('/') || fname == "." || fname == ".." {
-            return Err(format!("illegal filename in /out: {fname}"));
-        }
-        let c_name = CString::new(fname.as_bytes()).map_err(|_| format!("invalid filename: {fname}"))?;
-        let fd = unsafe {
-            libc::openat(
-                dir_guard.as_raw_fd(),
-                c_name.as_ptr(),
-                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
-            )
+pub type Outputs = BTreeMap<String, Vec<u8>>;
+pub fn ingest_out_dir_safe(path: &Path) -> Result<Outputs, String> {
+    let dir = directory(path).map_err(|e| e.to_string())?;
+    let mut files = Outputs::new();
+    let mut remaining = MAX_AGGREGATE_OUT_BYTES;
+    for ent in
+        fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd())).map_err(|e| e.to_string())?
+    {
+        let name = ent
+            .map_err(|e| e.to_string())?
+            .file_name()
+            .into_string()
+            .map_err(|_| "non-UTF8 output")?;
+        let limit = if name == EVIDENCE_FILE {
+            MAX_JSON
+        } else {
+            artifact_spec(&name).ok_or_else(|| format!("unexpected output: {name}"))?;
+            MAX_SINGLE_ARTIFACT_BYTES
         };
-        if fd < 0 {
-            return Err(format!(
-                "refused unsafe entry '{fname}' in /out: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        let mut f = unsafe { File::from_raw_fd(fd) };
-
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe { libc::fstat(f.as_raw_fd(), &mut st) } != 0 {
-            return Err(format!("fstat '{fname}' failed"));
-        }
-        if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
-            return Err(format!("non-regular file rejected in /out: {fname}"));
-        }
-        if st.st_nlink > 1 {
-            return Err(format!("hard-linked file rejected in /out: {fname}"));
-        }
-
-        // Stream with hard cap (do not trust st_size alone)
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 8192];
-        loop {
-            let n = f.read(&mut chunk).map_err(|e| format!("read '{fname}': {e}"))?;
-            if n == 0 {
-                break;
-            }
-            if (buf.len() + n) as u64 > MAX_SINGLE_ARTIFACT_BYTES {
-                return Err(format!("file '{fname}' exceeds 16 MiB cap"));
-            }
-            total_bytes += n as u64;
-            if total_bytes > MAX_AGGREGATE_OUT_BYTES {
-                return Err(String::from("aggregate /out exceeds 32 MiB cap"));
-            }
-            buf.extend_from_slice(&chunk[..n]);
-        }
-
-        let size_bytes = buf.len() as u64;
-        result.insert(fname, IngestedFile { size_bytes, bytes: buf });
+        let file =
+            regular_at(&dir, Path::new(&name)).map_err(|e| format!("unsafe output {name}: {e}"))?;
+        let bytes = bounded(file, limit.min(remaining))?;
+        remaining -= bytes.len() as u64;
+        files.insert(name, bytes);
     }
-    Ok(result)
+    Ok(files)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
-
-    fn temp_dir(tag: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("calcum-cas-test-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p).unwrap();
-        p
-    }
-
     #[test]
-    fn safe_out_rejects_symlink_and_hardlink_and_oversized() {
-        // 1. Symlink rejected
-        let d1 = temp_dir("sym");
-        fs::write(d1.join("real.txt"), b"ok").unwrap();
-        symlink("/etc/passwd", d1.join("leak.txt")).unwrap();
-        assert!(ingest_out_dir_safe(&d1).is_err());
-        let _ = fs::remove_dir_all(&d1);
-
-        // 2. Hard link rejected
-        let d2 = temp_dir("hl");
-        let outside = temp_dir("hl-outside").join("secret.txt");
-        fs::write(&outside, b"secret").unwrap();
-        fs::hard_link(&outside, d2.join("sneaky.txt")).unwrap();
-        assert!(ingest_out_dir_safe(&d2).is_err());
-        let _ = fs::remove_dir_all(&d2);
-        let _ = fs::remove_dir_all(outside.parent().unwrap());
-
-        // 3. Valid regular file succeeds and stores into CAS
-        let d3 = temp_dir("ok");
-        let cas = temp_dir("cas");
-        let input = b"&CONTROL\n/\n";
-        fs::write(d3.join("pw.in"), input).unwrap();
-        let files = ingest_out_dir_safe(&d3).unwrap();
-        assert_eq!(files.len(), 1);
-        let sha = put_cas_bytes(&cas, &files["pw.in"].bytes).unwrap();
-        assert_eq!(sha, sha256_prefixed(input));
-        assert!(cas_path_for(&cas, &sha).unwrap().exists());
-        let _ = fs::remove_dir_all(&d3);
-        let _ = fs::remove_dir_all(&cas);
+    fn rejects_unknown_links_and_oversize() {
+        let root = tempfile::tempdir().unwrap();
+        let d = root.path().join("out");
+        fs::create_dir(&d).unwrap();
+        let outside = root.path().join("test");
+        fs::write(&outside, b"ok").unwrap();
+        let path = d.join("pw.in");
+        symlink(&outside, &path).unwrap();
+        assert!(ingest_out_dir_safe(&d).is_err());
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(&outside, &path).unwrap();
+        assert!(ingest_out_dir_safe(&d).is_err());
+        fs::remove_file(&path).unwrap();
+        File::create_new(&path)
+            .unwrap()
+            .set_len(MAX_SINGLE_ARTIFACT_BYTES + 1)
+            .unwrap();
+        assert!(ingest_out_dir_safe(&d).is_err());
+        fs::write(&path, b"ok").unwrap();
+        assert_eq!(ingest_out_dir_safe(&d).unwrap()["pw.in"], b"ok");
+        fs::write(d.join("unexpected"), b"").unwrap();
+        assert!(ingest_out_dir_safe(&d).is_err());
+    }
+    #[test]
+    fn verifies_cas_winner_instead_of_overwriting() {
+        let d = tempfile::tempdir().unwrap();
+        let put = || put_cas_bytes(d.path(), b"ok");
+        let sha = put().unwrap();
+        assert_eq!(put().unwrap(), sha);
+        let path = cas_path_for(d.path(), &sha).unwrap();
+        fs::write(&path, b"no").unwrap();
+        assert!(put().is_err());
+        fs::remove_file(&path).unwrap();
+        symlink("nowhere", &path).unwrap();
+        assert!(put().is_err());
     }
 }

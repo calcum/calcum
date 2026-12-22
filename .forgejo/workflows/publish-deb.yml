@@ -57,7 +57,6 @@ jobs:
           SSH_OPTS=(-6 -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes)
           scp "${SSH_OPTS[@]}" "$DEB_FILE" "${R}:/srv/repos/debian/incoming/${DEB_BASE}"
           ssh "${SSH_OPTS[@]}" "$R" "cd /srv/repos/debian \
-            && (reprepro --waitforlock 30 remove trixie '${PKG_NAME}' || true) \
             && reprepro --waitforlock 30 includedeb trixie '/srv/repos/debian/incoming/${DEB_BASE}' \
             && reprepro --waitforlock 30 export trixie \
             && rm -f '/srv/repos/debian/incoming/${DEB_BASE}'"

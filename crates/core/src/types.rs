@@ -1,12 +1,72 @@
 //! Core Calcum v0.4 data structures (`no_std + alloc`).
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::crypto::HybridSignature;
+use crate::jcs::sha256_prefixed;
+
+pub const MAX_SINGLE_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_AGGREGATE_OUT_BYTES: u64 = 32 * 1024 * 1024;
+pub const EVIDENCE_FILE: &str = "evidence.json";
+
+pub struct ArtifactSpec {
+    pub filename: &'static str,
+    pub role: &'static str,
+    pub media_type: &'static str,
+}
+
+/// The complete SCF artifact set. The evidence envelope is never its own artifact.
+pub const ARTIFACT_SPECS: &[ArtifactSpec] = &[
+    ArtifactSpec {
+        filename: "manifest.json",
+        role: "manifest",
+        media_type: "application/json",
+    },
+    ArtifactSpec {
+        filename: "pw.in",
+        role: "qe_input",
+        media_type: "text/plain",
+    },
+    ArtifactSpec {
+        filename: "pw.out",
+        role: "qe_stdout",
+        media_type: "text/plain",
+    },
+    ArtifactSpec {
+        filename: "data-file-schema.xml",
+        role: "qe_xml",
+        media_type: "application/xml",
+    },
+];
+
+pub fn artifact_spec(filename: &str) -> Option<&'static ArtifactSpec> {
+    ARTIFACT_SPECS.iter().find(|s| s.filename == filename)
+}
+
+pub fn artifact_descriptor(filename: &str, bytes: &[u8]) -> Result<ArtifactDescriptor, String> {
+    let spec = artifact_spec(filename).ok_or_else(|| format!("unexpected artifact: {filename}"))?;
+    if bytes.len() as u64 > MAX_SINGLE_ARTIFACT_BYTES {
+        return Err(format!("oversized artifact: {filename}"));
+    }
+    let sha256 = sha256_prefixed(bytes);
+    Ok(ArtifactDescriptor {
+        role: spec.role.into(),
+        media_type: spec.media_type.into(),
+        uri: format!("cas://{sha256}"),
+        sha256,
+        size_bytes: bytes.len() as u64,
+    })
+}
+
+pub fn valid_sha256(s: &str) -> bool {
+    s.strip_prefix("sha256:")
+        .is_some_and(|h| h.len() == 64 && h.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -213,6 +273,7 @@ pub struct EvidenceBundle {
     pub execution_mode: ExecutionMode,
     pub assignment_id: Option<String>,
     pub workunit_id: String,
+    /// Signed as null: a shared workunit may serve multiple claim revisions.
     pub claim_revision_id: Option<String>,
     pub protocol_id: String,
     pub worker_id: String,
@@ -220,6 +281,7 @@ pub struct EvidenceBundle {
     pub runtime_class: String,
     pub runtime_digest: String,
     pub created_at: String,
+    /// Hub-issued RFC 3339 hard deadline, never the renewable heartbeat expiry.
     pub expires_at: Option<String>,
     pub parser_version: String,
     pub status: RunStatus,
@@ -229,6 +291,117 @@ pub struct EvidenceBundle {
     pub observables: Option<QeObservables>,
     pub artifacts: Vec<ArtifactDescriptor>,
     pub signature: Option<HybridSignature>,
+}
+
+impl QeObservables {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        let n = self.nat as usize;
+        if n == 0
+            || self.formula_units_per_cell == 0
+            || !self.scf_converged
+            || self.scf_iterations == 0
+            || self.forces_ev_a.len() != n
+            || self.site_magnetization_mu_b.len() != n
+            || self.species_order.is_empty()
+            || self.species_order.len() > n
+        {
+            return Err("invalid SCF counts, convergence flag or array lengths".into());
+        }
+        let scalars = [
+            self.e_tot_ev,
+            self.e_ev_per_atom,
+            self.e_ev_per_fu,
+            self.smearing_ts_ev,
+            self.max_force_component_ev_a,
+            self.pressure_kbar,
+            self.total_magnetization_mu_b,
+            self.absolute_magnetization_mu_b,
+        ];
+        if !scalars
+            .iter()
+            .chain(self.forces_ev_a.iter().flatten())
+            .chain(self.stress_kbar.iter().flatten())
+            .chain(self.site_magnetization_mu_b.values())
+            .all(|v| v.is_finite())
+        {
+            return Err("non-finite SCF observable".into());
+        }
+        Ok(())
+    }
+}
+
+/// Structural validation; the caller authenticates the signer and checks CAS bytes.
+pub fn validate_evidence_bundle(ev: &EvidenceBundle) -> Result<(), String> {
+    if ev.engine != "qe-pw" || ev.task != "scf" {
+        return Err("unsupported evidence engine/task".into());
+    }
+    let assigned = ev.execution_mode == ExecutionMode::HubAssigned;
+    if ev.claim_revision_id.is_some()
+        || ev.assignment_id.is_some() != assigned
+        || ev.expires_at.is_some() != assigned
+    {
+        return Err("invalid shared workunit lease fields".into());
+    }
+    if !valid_sha256(&ev.workunit_id)
+        || !valid_sha256(&ev.protocol_id)
+        || !valid_sha256(&ev.runtime_digest)
+    {
+        return Err("invalid evidence content digest".into());
+    }
+    let mut roles = BTreeSet::new();
+    let mut total = 0;
+    for a in &ev.artifacts {
+        if !ARTIFACT_SPECS
+            .iter()
+            .any(|s| s.role == a.role && s.media_type == a.media_type)
+            || !roles.insert(a.role.as_str())
+            || !valid_sha256(&a.sha256)
+            || (a.role == "manifest" && a.sha256 != ev.workunit_id)
+            || a.size_bytes > MAX_SINGLE_ARTIFACT_BYTES
+        {
+            return Err(format!("invalid or duplicate artifact: {}", a.role));
+        }
+        total += a.size_bytes;
+    }
+    if total > MAX_AGGREGATE_OUT_BYTES || !roles.contains("manifest") {
+        return Err("missing manifest or oversized artifact set".into());
+    }
+    if ev
+        .upf_metadata
+        .iter()
+        .any(|m| !m.z_valence.is_finite() || m.z_valence <= 0.0 || !valid_sha256(&m.sha256))
+    {
+        return Err("invalid UPF metadata".into());
+    }
+    match (ev.status, &ev.observables, &ev.failure_diagnostics) {
+        (RunStatus::Converged, Some(obs), None)
+            if ev.invalid_reasons.is_empty() && roles.len() == ARTIFACT_SPECS.len() =>
+        {
+            obs.validate()
+        }
+        (RunStatus::Converged, _, _) => {
+            Err("inconsistent converged evidence or missing artifacts".into())
+        }
+        (_, None, Some(diag)) if !ev.invalid_reasons.is_empty() => {
+            if diag
+                .stderr_tail_sha256
+                .as_ref()
+                .is_some_and(|s| !valid_sha256(s))
+                || ev.invalid_reasons.iter().any(|r| {
+                    r.code.is_empty()
+                        || r.field.is_empty()
+                        || r.threshold
+                            .into_iter()
+                            .chain(r.observed)
+                            .any(|x| !x.is_finite())
+                })
+            {
+                return Err("invalid failure diagnostics or reason".into());
+            }
+            Ok(())
+        }
+        _ => Err("inconsistent failure evidence".into()),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

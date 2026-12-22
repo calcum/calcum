@@ -1,0 +1,22 @@
+{
+  "schema_version":"0.4", "engine":"qe-pw", "task":"scf", "depends_on":[],
+  "protocol_id":"sha256:2ab8a7563036ee5d3e7964b3c64cd5471bbeb5a357778a01c3c6f954860cdaa3",
+  "resources":{"tier":1,"min_cpu":4,"min_ram_gb":8,"device_class":"cpu_only","timeout_s":3600},
+  "structure":{
+    "formula_canonical":"NiO","formula_units_per_cell":2,"space_group_expected":"R-3m",
+    "cell_convention":"row_vectors_angstrom", "coord_convention":"fractional_wrapped_0_1",
+    "cell_ang":[[4,0,0],[0,4,0],[0,0,4]],
+    "species":[
+      {"species":"Ni1","element":"Ni","upf_id":"psl-0.1-Ni-kjpaw","starting_magnetization":0.5},
+      {"species":"Ni2","element":"Ni","upf_id":"psl-0.1-Ni-kjpaw","starting_magnetization":-0.5},
+      {"species":"O","element":"O","upf_id":"psl-1.0.0-O-kjpaw","starting_magnetization":0}
+    ],
+    "sites":[
+      {"site_id":"Ni_1","species":"Ni1","frac":[0,0,0]},
+      {"site_id":"Ni_2","species":"Ni2","frac":[0.5,0.5,0.5]},
+      {"site_id":"O_1","species":"O","frac":[0.25,0.25,0.25]},
+      {"site_id":"O_2","species":"O","frac":[0.75,0.75,0.75]}
+    ]
+  },
+  "parameters":{"kgrid":[6,6,6],"kshift":[0,0,0],"electron_maxstep":200,"tprnfor":true,"tstress":true}
+}

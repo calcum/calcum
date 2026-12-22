@@ -10,7 +10,9 @@ Use
 .B calcum validate
 with a protocol and a workunit to check their inputs before execution.
 .B calcum install-runtime
-installs the solver environment from a lock file.
+installs the solver environment into a new prefix. Supply the independently
+trusted digest of the lock file with
+.BR \-\-lock-sha256 .
 .B calcum run
 uses bubblewrap by default, checks the solver and pseudopotentials, and
 stores signed evidence in a local content-addressed store.
@@ -19,7 +21,11 @@ Use
 .B calcum compare
 to check agreement between evidence bundles and
 .B calcum verify
-to evaluate a claim against the evidence.
+to evaluate a claim against the evidence. Both commands require a trusted
+.B \-\-worker-keys
+file and two or three independent operators per workunit. Supply
+.B \-\-cas-dir
+to verify artifact bytes and resolve manifests.
 .SH OPTIONS
 Run
 .B calcum \-\-help

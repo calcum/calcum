@@ -1,0 +1,14 @@
+{
+  "schema_version":"0.4", "engine":"qe-pw", "engine_version":"7.2", "allowed_runtime_classes":["conda_qe72_x86_64","colab_conda_qe72"],
+  "functional":"PBE", "ecutwfc_ry":55, "ecutrho_ry":440, "conv_thr_ry":1e-8,
+  "occupations":"smearing", "smearing":"mv", "degauss_ry":0.005, "energy_definition":"qe_etot_smeared_e_minus_ts",
+  "nspin":2, "restart_mode":"from_scratch", "startingwfc":"atomic+random", "startingpot":"atomic", "disk_io":"low", "wf_collect":false,
+  "mixing_mode":"plain", "mixing_beta":0.4, "diagonalization":"david", "nosym":false, "noinv":false,
+  "tot_magnetization_mode":"unconstrained", "nbnd_policy":"qe_default", "hubbard_projector":"ortho-atomic",
+  "hubbard_terms_by_element":{"Ni":{"manifold":"3d","u_ev":4}},
+  "upf_registry_version":"reg-2026.12.1", "upf_registry_sha256":"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "upf_by_element":{
+    "Ni":{"upf_id":"psl-0.1-Ni-kjpaw", "filename":"Ni.pbe-n-kjpaw_psl.0.1.UPF", "sha256":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    "O":{"upf_id":"psl-1.0.0-O-kjpaw", "filename":"O.pbe-n-kjpaw_psl.1.0.0.UPF", "sha256":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+  }
+}

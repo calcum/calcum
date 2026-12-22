@@ -4,6 +4,7 @@
 //! strict JSON string escaping, and ECMAScript IEEE-754 number formatting
 //! (RFC 8785 Section 3.2.2.3).
 
+use crate::types::EvidenceBundle;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -11,6 +12,7 @@ use core::cmp::Ordering;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+mod finite;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JcsError {
@@ -20,9 +22,21 @@ pub enum JcsError {
 
 /// Serialize any `Serialize` value to canonical RFC 8785 JCS UTF-8 bytes.
 pub fn to_jcs_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, JcsError> {
-    let val = serde_json::to_value(value).map_err(|e| JcsError::SerializeFailed(format!("{e}")))?;
+    encode(&finite::value(value)?)
+}
+
+/// SPEC §5: omit only the top-level signature, not nulls or nested keys.
+pub fn unsigned_evidence_jcs(ev: &EvidenceBundle) -> Result<Vec<u8>, JcsError> {
+    let mut val = finite::value(ev)?;
+    val.as_object_mut()
+        .ok_or_else(|| JcsError::SerializeFailed("expected evidence object".into()))?
+        .remove("signature");
+    encode(&val)
+}
+
+fn encode(val: &Value) -> Result<Vec<u8>, JcsError> {
     let mut out = String::new();
-    write_value(&val, &mut out)?;
+    write_value(val, &mut out)?;
     Ok(out.into_bytes())
 }
 
@@ -59,27 +73,7 @@ fn write_value(val: &Value, out: &mut String) -> Result<(), JcsError> {
     match val {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                // Integers exactly representable in IEEE-754 f64 format identically via f64
-                // when |i| <= 2^53; larger i64 values format directly as exact decimal integers.
-                if (-9_007_199_254_740_992_i64..=9_007_199_254_740_992_i64).contains(&i) {
-                    write_es_f64(i as f64, out)?;
-                } else {
-                    out.push_str(&format!("{i}"));
-                }
-            } else if let Some(u) = n.as_u64() {
-                if u <= 9_007_199_254_740_992_u64 {
-                    write_es_f64(u as f64, out)?;
-                } else {
-                    out.push_str(&format!("{u}"));
-                }
-            } else if let Some(f) = n.as_f64() {
-                write_es_f64(f, out)?;
-            } else {
-                return Err(JcsError::NonFiniteFloat);
-            }
-        }
+        Value::Number(n) => write_es_f64(n.as_f64().ok_or(JcsError::NonFiniteFloat)?, out)?,
         Value::String(s) => write_jcs_string(s, out),
         Value::Array(items) => {
             out.push('[');
@@ -210,6 +204,26 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn rejects_nested_nonfinite_before_conversion_and_uses_binary64() {
+        assert_eq!(
+            to_jcs_bytes(&Some([1.0, f64::NAN])),
+            Err(JcsError::NonFiniteFloat)
+        );
+        assert_eq!(
+            to_jcs_bytes(&(1, [f32::INFINITY])),
+            Err(JcsError::NonFiniteFloat)
+        );
+        assert_eq!(
+            to_jcs_bytes(&9007199254740993_u64).unwrap(),
+            b"9007199254740992"
+        );
+        assert_eq!(
+            sha256_jcs(&9007199254740993_u64),
+            sha256_jcs(&9007199254740993.0_f64)
+        );
+    }
+
+    #[test]
     fn rfc8785_numbers_golden() {
         let cases = [
             (0.0_f64, "0"),
@@ -222,7 +236,10 @@ mod tests {
             (1e20_f64, "100000000000000000000"),
             (1e21_f64, "1e+21"),
             (1.25e21_f64, "1.25e+21"),
-            ("333333333.33333329".parse::<f64>().unwrap(), "333333333.3333333"),
+            (
+                "333333333.33333329".parse::<f64>().unwrap(),
+                "333333333.3333333",
+            ),
             (1e30_f64, "1e+30"),
             (4.50_f64, "4.5"),
             (2e-3_f64, "0.002"),
@@ -233,8 +250,14 @@ mod tests {
             write_es_f64(input, &mut out).unwrap();
             assert_eq!(out, expected, "failed on {input}");
         }
-        assert_eq!(write_es_f64(f64::NAN, &mut String::new()), Err(JcsError::NonFiniteFloat));
-        assert_eq!(write_es_f64(f64::INFINITY, &mut String::new()), Err(JcsError::NonFiniteFloat));
+        assert_eq!(
+            write_es_f64(f64::NAN, &mut String::new()),
+            Err(JcsError::NonFiniteFloat)
+        );
+        assert_eq!(
+            write_es_f64(f64::INFINITY, &mut String::new()),
+            Err(JcsError::NonFiniteFloat)
+        );
     }
 
     #[test]

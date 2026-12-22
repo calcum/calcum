@@ -152,7 +152,7 @@ QE 7.2 XML (`data-file-schema.xml`) uses Hartree atomic units, while `pw.out` st
 | `smearing_ts_ev` | XML `output/total_energy/demet` | Hartree | `1 Ha = 27.211386245988 eV` |
 | `forces_ev_a` (`nat x 3`) | XML `output/forces` | Hartree/bohr | `1 Ha/bohr = 51.42208619083232 eV/A` |
 | `stress_kbar` (`3 x 3`) | XML `output/stress` | Hartree/bohr^3 | `1 Ha/bohr^3 = 294210.15697 kbar` |
-| `pressure_kbar` | Derived `-Tr(stress_kbar) / 3` | kbar | Positive under compression |
+| `pressure_kbar` | Derived `+Tr(stress_kbar) / 3` | kbar | Positive under compression |
 | `total_magnetization_mu_b` | XML `output/magnetization/total` | `mu_B` | Direct (`1.0`) |
 | `absolute_magnetization_mu_b` | XML `output/magnetization/absolute` | `mu_B` | Direct (`1.0`) |
 | `site_magnetization_mu_b` | `pw.out` final atomic-sphere block | `mu_B` | Direct, keyed by `site_id` |
@@ -167,7 +167,8 @@ Allowed `status` values are `converged`, `failed_convergence`, `invalid_physics`
 
 - `converged`: requires full `observables` (`forces_ev_a` length equals `nat`), `failure_diagnostics: null`, empty `invalid_reasons`, and all four artifact roles (`manifest`, `qe_input`, `qe_xml`, `qe_stdout`).
 - `failed_convergence`, `invalid_physics`, `timeout`, `engine_error`: `observables: null`, closed `failure_diagnostics` object (`{last_scf_iter, exit_code, stderr_tail_sha256}`), nonempty structured `invalid_reasons` (`{code, field, threshold, observed}`), and available artifact roles (`manifest` plus any captured `qe_input` or `qe_stdout`).
-- `execution_mode`: discriminated as `"local"` (offline `calcum run`: `assignment_id: null`, `claim_revision_id: null`, `expires_at: null`, signed by local hybrid key at `~/.config/calcum/local.key` with UTC `created_at`) or `"hub_assigned"` (requires non-null UUID `assignment_id`, `claim_revision_id`, and `expires_at`).
+- `execution_mode: "local"` (offline `calcum run`): `assignment_id: null`, `claim_revision_id: null`, `expires_at: null`, signed by the local hybrid key at `~/.config/calcum/local.key` with UTC `created_at`.
+- `execution_mode: "hub_assigned"`: shared workunit leases require a UUID `assignment_id`, `claim_revision_id: null`, and an immutable RFC 3339 `expires_at` equal to the lease's hard deadline (`hard_deadline_at`). Sign the exact timestamp issued by the hub, not the renewable heartbeat expiry (`lease_expires_at`). Evidence belongs to the workunit, so `calcum verify` can reuse it across claims and revisions referencing the same workunit and protocol.
 - A converged low-moment SCF stays `status: "converged"` (valid negative evidence) and fails the claim's spin-order assertion.
 - Aggregate artifact size per job is capped at `32 MiB` (max `16 MiB` per single artifact). Every signed `evidence.json` is stored in CAS under its external content hash (`evidence_cas_sha256`, never embedded inside the signed JSON bytes).
 - Workers record parsed UPF header metadata (`element`, `functional`, `z_valence`, `pseudo_type`, `sha256`) inside `evidence.json`.

@@ -16,7 +16,7 @@ Every worker profile uses outbound-only hub polling (zero inbound firewall ports
 ## 2. Profile A: `linux_bwrap` (Native Bubblewrap + Locked `conda-forge` Runtime)
 
 Calcum runs solvers natively without Docker or Podman.
-The Rust `calcum` host binary installs a SHA-256-locked upstream `conda-forge` environment (`calcum install-runtime --lock envs/qe-7.2/lock.json`) using verified `micromamba`, verifies `pw.x` and every UPF SHA-256 on the host, and executes `calcum-entry` inside `bubblewrap` (`bwrap`) with optional `systemd-run --user --scope` memory and CPU limits.
+The Rust `calcum` host binary installs a SHA-256-locked upstream `conda-forge` environment (`calcum install-runtime --lock envs/qe-7.2/lock.json --lock-sha256 sha256:<trusted-digest>`) using verified `micromamba`, verifies the runtime tree and every UPF SHA-256 on the host, and executes `calcum-entry` inside `bubblewrap` (`bwrap`) with optional `systemd-run --user --scope` memory and CPU limits.
 
 ```bash
 bwrap \
