@@ -4,7 +4,7 @@ Open, first-principles scientific verification platform (`https://calcum.org`).
 
 - Primary forge and CI: `https://git.exil.es/calcum/calcum`
 - Community read-only mirror: `https://github.com/calcum/calcum`
-- License: dual-licensed under `MIT OR Apache-2.0`.
+- License: dual-licensed under `MIT-NC`.
 
 ## Workspace Crates
 
