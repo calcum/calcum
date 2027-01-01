@@ -44,17 +44,17 @@ pub(super) fn bind<'a>(
         {
             return Err(invalid());
         }
-        if let Some(ms) = manifests {
-            if ms.get(wid).is_none_or(|m| &m.protocol_id != pid) {
-                return Err(invalid());
-            }
+        if let Some(ms) = manifests
+            && ms.get(wid).is_none_or(|m| &m.protocol_id != pid)
+        {
+            return Err(invalid());
         }
         let mut members: Members<'a> = list.iter().collect();
         members.sort_by_key(|m| &m.0);
-        if let Some(prev) = groups.insert(list[0].1.workunit_id.as_str(), members) {
-            if prev != groups[wid.as_str()] {
-                return Err(invalid());
-            }
+        if let Some(prev) = groups.insert(list[0].1.workunit_id.as_str(), members)
+            && prev != groups[wid.as_str()]
+        {
+            return Err(invalid());
         }
     }
     Ok(groups)

@@ -137,12 +137,12 @@ fn default_key_path() -> PathBuf {
 }
 
 fn default_entry_bin() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let sibling = dir.join("calcum-entry");
-            if sibling.exists() {
-                return sibling;
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join("calcum-entry");
+        if sibling.exists() {
+            return sibling;
         }
     }
     PathBuf::from("/usr/bin/calcum-entry")
