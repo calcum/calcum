@@ -61,7 +61,7 @@ flowchart TD
     R1["calcum (MITNC-1.1): core no_std, cli, schemas"] --> R2["calcum-runtimes (MITNC-1.1): qe-7.2 and mace OCI, Colab"]
     R1 --> R4["calcum-workers (MITNC-1.1): oci, colab, chaos, broker"]
     R1 --> R5["calcum-hub (AGPL-3.0-only): axum, Postgres, CAS, Git CI, UI"]
-    R3["calcum-registry (CC-BY-4.0): UPF registry, protocols, fixtures"] --> R2
+    R3["calcum-registry (MITNC-1.1): UPF registry, protocols, fixtures"] --> R2
     R3 --> R4
     R3 --> R5
 ```
