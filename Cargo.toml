@@ -9,7 +9,7 @@ members = [
 [workspace.package]
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license-file = "LICENSE"
 repository = "https://git.exil.es/calcum/calcum"
 homepage = "https://calcum.org"
@@ -28,4 +28,4 @@ clap = { version = "4.5", features = ["derive"] }
 rand = "0.8"
 libc = "0.2"
 rustix = { version = "1", features = ["fs"] }
-time = { version = "=0.3.45", features = ["formatting", "parsing"] }
+time = { version = "=0.3.55", features = ["formatting", "parsing"] }
