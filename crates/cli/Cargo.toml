@@ -21,8 +21,7 @@ assets = [
     ["target/release/calcum-entry", "usr/bin/calcum-entry", "755"],
     ["debian/calcum.1", "usr/share/man/man1/calcum.1", "644"],
     ["debian/calcum-entry.1", "usr/share/man/man1/calcum-entry.1", "644"],
-    ["../../LICENSE-MIT", "usr/share/doc/calcum-cli/LICENSE-MIT", "644"],
-    ["../../LICENSE-APACHE", "usr/share/doc/calcum-cli/LICENSE-APACHE", "644"],
+    ["../../LICENSE", "usr/share/doc/calcum-cli/LICENSE", "644"],
 ]
 
 [[bin]]

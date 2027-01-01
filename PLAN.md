@@ -58,8 +58,8 @@ Calcum splits across five focused Git repositories (plus user research repos hos
 
 ```mermaid
 flowchart TD
-    R1["calcum (MIT OR Apache-2.0): core no_std, cli, schemas"] --> R2["calcum-runtimes (MIT OR Apache-2.0): qe-7.2 and mace OCI, Colab"]
-    R1 --> R4["calcum-workers (MIT OR Apache-2.0): oci, colab, chaos, broker"]
+    R1["calcum (MITNC-1.1): core no_std, cli, schemas"] --> R2["calcum-runtimes (MITNC-1.1): qe-7.2 and mace OCI, Colab"]
+    R1 --> R4["calcum-workers (MITNC-1.1): oci, colab, chaos, broker"]
     R1 --> R5["calcum-hub (AGPL-3.0-only): axum, Postgres, CAS, Git CI, UI"]
     R3["calcum-registry (CC-BY-4.0): UPF registry, protocols, fixtures"] --> R2
     R3 --> R4
